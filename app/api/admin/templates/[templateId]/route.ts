@@ -98,6 +98,16 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
 
     if (error) throw error
 
+    // Numele, descrierea și publicarea sunt conținut: un editor deschis pe
+    // versiunea veche trebuie să afle (#150, D5). `is_active`, `is_default`
+    // și `measure_id` nu ating arborele, deci nu cresc versiunea.
+    if (name !== undefined || description !== undefined || status !== undefined) {
+      const { data: version, error: versionError } = await supabaseAdmin
+        .rpc('bump_template_tree_version', { p_template_id: templateId })
+      if (versionError) throw versionError
+      if (typeof version === 'number') template.tree_version = version
+    }
+
     const diff = computeDiff(before, updateData)
     if (!diff.isEmpty) {
       await logAction({
