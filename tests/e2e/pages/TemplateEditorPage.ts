@@ -22,6 +22,8 @@ export class TemplateEditorPage {
   readonly cancel: Locator
   readonly saveBar: Locator
   readonly phasesSection: Locator
+  /** Starea salvării automate a ciornelor, din regiunea `aria-live` a barei de jos (#150, D10). */
+  readonly saveStatus: Locator
 
   constructor(readonly page: Page) {
     this.heading = page.getByRole('heading', { level: 1, name: /^(Editează șablonul|Șablon nou)$/ })
@@ -32,10 +34,22 @@ export class TemplateEditorPage {
     this.expandAll = page.getByRole('button', { name: 'Extinde toate fazele', exact: true })
     this.collapseAll = page.getByRole('button', { name: 'Restrânge toate fazele', exact: true })
     this.addPhase = page.getByRole('button', { name: 'Adaugă fază nouă', exact: true })
-    this.save = page.getByRole('button', { name: /^(Salvează modificările|Creează template)$/ })
+    // La ciorne, „Gata” salvează ce a rămas și închide (#150, D15).
+    this.save = page.getByRole('button', { name: /^(Salvează modificările|Creează template|Gata)$/ })
     this.cancel = page.getByRole('button', { name: 'Anulează', exact: true })
     this.saveBar = this.save.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " sticky ")][1]')
     this.phasesSection = page.locator('section[aria-labelledby="faze-sablon"]')
+    this.saveStatus = this.saveBar.getByRole('status')
+  }
+
+  /**
+   * Așteaptă ca ciorna să fie salvată. Întâi trece debounce-ul editorului
+   * (~300 ms), ca un „Salvat la” rămas de la salvarea dinainte să nu treacă
+   * drept salvarea schimbării abia făcute.
+   */
+  async waitForSaved(timeout = 15_000) {
+    await this.page.waitForTimeout(450)
+    await expect(this.saveStatus).toHaveText(/^Salvat la \d{2}:\d{2}$/, { timeout })
   }
 
   async expectOpen() {
