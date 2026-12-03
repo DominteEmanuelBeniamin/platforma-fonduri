@@ -7,6 +7,7 @@ import { AuthProvider } from './providers/AuthProvider'
 import { ProjectChatUnreadProvider } from './providers/ProjectChatUnreadProvider'
 import { NotificationsProvider } from './providers/NotificationsProvider'
 import { ToastProvider } from './providers/ToastProvider'
+import { LeaveGuardProvider } from './providers/LeaveGuardProvider'
 import TooltipLayer from '@/components/ui/TooltipLayer'
 
 // O singură familie în toată clădirea, ca într-un program de semnalizare
@@ -42,6 +43,7 @@ export default function RootLayout({
           înalt fix cât ecranul o lăsa să plece după primul ecran derulat. */}
       <body className="min-h-full bg-paper text-ink antialiased overflow-x-clip">
         <ToastProvider>
+        <LeaveGuardProvider>
         <AuthProvider>
           <NotificationsProvider>
           <ProjectChatUnreadProvider>
@@ -55,6 +57,7 @@ export default function RootLayout({
           </ProjectChatUnreadProvider>
           </NotificationsProvider>
         </AuthProvider>
+        </LeaveGuardProvider>
         </ToastProvider>
         {/* Tooltip-urile tuturor butoanelor — un singur strat, vezi componenta. */}
         <TooltipLayer />

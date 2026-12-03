@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import type { AuthSession } from '@supabase/supabase-js'
 import { clearStoredSession, supabase } from '@/lib/supabaseClient'
 import { userErrorMessage } from '@/lib/user-error'
+import { clearUserLocalDrafts } from '@/lib/template-local-draft'
 
 type Profile = {
   id: string
@@ -257,9 +258,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     await supabase.auth.signOut()
+    // Copiile locale ale editorului de șabloane nu rămân pe un calculator
+    // comun după ieșire (#150). O sesiune expirată (`expireSession`) le păstrează.
+    if (userId) clearUserLocalDrafts(window.localStorage, userId)
     applySession(null)
     router.replace('/login')
-  }, [applySession, router, token])
+  }, [applySession, router, token, userId])
 
   const markPasswordChanged = useCallback(() => {
     setProfile(current => (current ? { ...current, must_change_password: false } : current))

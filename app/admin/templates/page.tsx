@@ -21,6 +21,17 @@ import { NameDialog } from '@/components/template-editor/NameDialog'
 import { DocDialog, type DocDialogValues } from '@/components/template-editor/DocDialog'
 import { AutoGrowTextarea } from '@/components/template-editor/AutoGrowTextarea'
 import { templateFormDirty, type TemplateFormState } from '@/lib/template-form'
+import {
+  buildLocalDraft,
+  findNewLocalDraft,
+  localDraftDiffers,
+  localDraftIsStale,
+  readLocalDraft,
+  removeLocalDraft,
+  writeLocalDraft,
+  type LocalDraft,
+} from '@/lib/template-local-draft'
+import { useLeaveGuard } from '@/app/providers/LeaveGuardProvider'
 import { serverMessage } from '@/lib/api-error'
 import { mapWithConcurrency } from '@/lib/template-tree'
 import {
@@ -55,6 +66,7 @@ interface Template {
   description: string | null
   status: 'draft' | 'published'
   is_active?: boolean | null
+  updated_at?: string | null
   /** Setat când conținutul unui șablon publicat s-a schimbat după ultima aplicare în proiecte. */
   unpropagated_changes_at?: string | null
   measure?: { name?: string | null; program?: { name?: string | null } | null } | null
@@ -290,7 +302,8 @@ const inputErrorClass =
 function AdminTemplatesContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { loading: authLoading, token, apiFetch, profile } = useAuth()
+  const { loading: authLoading, token, apiFetch, profile, userId } = useAuth()
+  const { setGuard } = useLeaveGuard()
   const isAdmin = profile?.role === 'admin'
   // Seniorul editează și șablonele publicate, le șterge și le duplică; publicarea
   // și propagarea rămân la admin. Serverul verifică oricum aceleași reguli.
@@ -320,6 +333,18 @@ function AdminTemplatesContent() {
   // Formularul de la deschidere (sau de la ultima salvare): „Anulează” întreabă
   // doar dacă s-a schimbat ceva de atunci (D12).
   const formSnapshotRef = useRef<TemplateFormState>({ name: '', description: '', phases: [] })
+  // Formularul curent, pentru gărzile chemate în afara randării (clic pe un
+  // link, închiderea tab-ului).
+  const formRef = useRef<TemplateFormState>({ name: templateName, description: templateDescription, phases })
+  useEffect(() => { formRef.current = { name: templateName, description: templateDescription, phases } })
+  // Id-ul șablonului nou, fixat la deschiderea formularului: cheia copiei
+  // locale (#150, D12).
+  const newTemplateIdRef = useRef('')
+  // „Ai modificări nesalvate”, calculat cu întârziere: amprenta unui șablon
+  // mare costă, deci nu la fiecare tastă (#150, 5.1).
+  const [isDirty, setIsDirty] = useState(false)
+  // O copie locală găsită la deschidere, care diferă de ce e pe server.
+  const [restoreOffer, setRestoreOffer] = useState<{ draft: LocalDraft; stale: boolean } | null>(null)
   // Adminul rămâne în editor până închide propagarea; abia apoi iese în listă.
   const exitAfterPropagationRef = useRef(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -744,13 +769,60 @@ function AdminTemplatesContent() {
 
   const openCreateForm = useCallback(() => {
     formSnapshotRef.current = { name: '', description: '', phases: [] }
+    newTemplateIdRef.current = crypto.randomUUID()
     setFormError(null)
     setValidationErrors(new Set())
+    // Un șablon nou primește alt id la fiecare deschidere: copia unuia
+    // început și necreat se caută după formă.
+    const draft = userId
+      ? findNewLocalDraft(window.localStorage, userId, new Set(templates.map(template => template.id)))
+      : null
+    setRestoreOffer(draft ? { draft, stale: false } : null)
     setShowForm(true)
-  }, [])
+  }, [userId, templates])
+
+  const editorTemplateId = () => editingTemplate?.id ?? newTemplateIdRef.current
+
+  /** Readuce în editor copia locală: numele, descrierea, fazele, ordinea și consultanții. */
+  const restoreLocalDraft = () => {
+    if (!restoreOffer) return
+    const { draft } = restoreOffer
+    if (!editingTemplate) newTemplateIdRef.current = draft.templateId
+    setTemplateName(draft.name)
+    setTemplateDescription(draft.description)
+    setPhases(draft.phases.map(phase => ({
+      ...phase,
+      expanded: false,
+      activities: phase.activities.map(activity => ({
+        ...activity,
+        expanded: false,
+        default_consultant_id: activity.default_consultant_id || '',
+        document_requirements: activity.document_requirements.map(doc => ({
+          ...doc,
+          requirement_type: normalizeRequirementType(doc.requirement_type),
+          templateFiles: [],
+        })),
+      })),
+    })))
+    setNameError(null)
+    setFormError(null)
+    setValidationErrors(new Set())
+    setRestoreOffer(null)
+  }
+
+  const discardLocalDraft = () => {
+    if (!restoreOffer) return
+    if (userId) removeLocalDraft(window.localStorage, userId, restoreOffer.draft.templateId)
+    setRestoreOffer(null)
+  }
 
   /** Închide editorul fără nicio întrebare; „Anulează” trece prin `requestCancel`. */
   const closeEditor = () => {
+    // Închis după o salvare sau după „Renunță la modificări”: copia locală
+    // nu mai are ce păstra.
+    if (userId) removeLocalDraft(window.localStorage, userId, editorTemplateId())
+    setRestoreOffer(null)
+    setIsDirty(false)
     setNameError(null)
     setTemplateName('')
     setTemplateDescription('')
@@ -774,16 +846,73 @@ function AdminTemplatesContent() {
     closeEditor()
   }
 
-  // Și ieșirea din pagină cere confirmare cât timp salvarea e pe drum.
+  // Închiderea sau reîncărcarea tab-ului cere confirmare cât există ceva
+  // nesalvat sau o salvare pe drum, și doar atunci: un `beforeunload` lăsat
+  // mereu activ scoate pagina din bfcache (#150, 5.2).
   useEffect(() => {
-    if (!saving) return
+    if (!showForm || !(isDirty || saving)) return
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [saving])
+  }, [showForm, isDirty, saving])
+
+  // După fiecare schimbare: „nesalvat” se recalculează la ~400 ms, iar copia
+  // locală se scrie la ~1 s. Până la verificare, o gardă temporară întreabă
+  // la închiderea tab-ului doar dacă formularul chiar diferă.
+  useEffect(() => {
+    if (!showForm) return
+    const current = { name: templateName, description: templateDescription, phases }
+    const dirtyNow = () => templateFormDirty(formSnapshotRef.current, current)
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirtyNow()) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    const dirtyTimer = window.setTimeout(() => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      setIsDirty(dirtyNow())
+    }, 400)
+    const draftTimer = window.setTimeout(() => {
+      const templateId = editingTemplate?.id ?? newTemplateIdRef.current
+      // Cât e deschisă oferta de restaurare, copia veche nu se atinge: omul
+      // n-a ales încă între ea și ce e pe server.
+      if (!userId || !templateId || restoreOffer) return
+      if (!dirtyNow()) {
+        removeLocalDraft(window.localStorage, userId, templateId)
+        return
+      }
+      writeLocalDraft(window.localStorage, userId, buildLocalDraft({
+        templateId,
+        isNew: !editingTemplate,
+        ...current,
+        baseUpdatedAt: editingTemplate?.updated_at ?? null,
+      }))
+    }, 1000)
+    return () => {
+      window.clearTimeout(dirtyTimer)
+      window.clearTimeout(draftTimer)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
+  }, [showForm, templateName, templateDescription, phases, editingTemplate, userId, restoreOffer])
+
+  // Linkurile interne (meniul, logo-ul, notificările) trec prin gardă cât e
+  // deschis editorul (#150, 5.3).
+  useEffect(() => {
+    if (!showForm) return
+    setGuard({
+      shouldGuard: () => savingRef.current || templateFormDirty(formSnapshotRef.current, formRef.current),
+      beforeLeave: () => confirm({
+        title: 'Ai modificări nesalvate în șablon',
+        description: 'Ce ai schimbat de la ultima salvare se pierde.',
+        confirmText: 'Ies fără să salvez',
+      }),
+    })
+    return () => setGuard(null)
+  }, [showForm, setGuard, confirm])
 
   const uploadTemplateFile = async (file: File): Promise<string | null> => {
     try {
@@ -1208,9 +1337,19 @@ function AdminTemplatesContent() {
       })) || []
     })) || []
     setPhases(editablePhases)
-    formSnapshotRef.current = { name: template.name, description: template.description || '', phases: editablePhases }
+    const serverForm = { name: template.name, description: template.description || '', phases: editablePhases }
+    formSnapshotRef.current = serverForm
+    // O copie locală rămasă de la o ieșire forțată se oferă spre restaurare,
+    // dacă diferă de ce e pe server; una identică nu mai are rost (D12).
+    const draft = userId ? readLocalDraft(window.localStorage, userId, template.id) : null
+    if (draft && localDraftDiffers(draft, serverForm)) {
+      setRestoreOffer({ draft, stale: localDraftIsStale(draft, template) })
+    } else {
+      if (draft && userId) removeLocalDraft(window.localStorage, userId, template.id)
+      setRestoreOffer(null)
+    }
     setShowForm(true)
-  }, [canManageTemplates])
+  }, [canManageTemplates, userId])
 
   // Legătura care lipsea: `/admin` (panoul-director) trimite aici cu
   // ?edit=<id> sau ?new=1 fiindcă lista lui e doar de citit. Fără asta un
@@ -1481,6 +1620,22 @@ function AdminTemplatesContent() {
           </p>
 
           <div className="mt-4 space-y-4">
+            {restoreOffer && (
+              <FeedbackMessage variant="warning">
+                <p>
+                  Ai modificări nesalvate din {new Intl.DateTimeFormat('ro-RO', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(restoreOffer.draft.savedAt))}.
+                  {restoreOffer.stale && ' Între timp, șablonul a fost modificat de altcineva; restaurarea înlocuiește modificările lui.'}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button size="sm" variant="primary" onClick={restoreLocalDraft} data-tooltip="Readu în editor modificările păstrate pe acest dispozitiv">
+                    Restaurează
+                  </Button>
+                  <Button size="sm" variant="quiet" onClick={discardLocalDraft} data-tooltip="Șterge copia păstrată și rămâi cu șablonul salvat">
+                    Renunță
+                  </Button>
+                </div>
+              </FeedbackMessage>
+            )}
             {formError && <FeedbackMessage variant="error">{formError}</FeedbackMessage>}
 
             <Plate className="p-4">
