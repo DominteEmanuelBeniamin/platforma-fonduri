@@ -60,6 +60,10 @@ export async function editorAction(page: Page, kind: 'faza' | 'activitatea' | 'c
 
 /** Deschide toate fazele și activitățile din editor (la deschidere sunt strânse, S-24). */
 export async function expandEditor(page: Page) {
+  // „Editează” încarcă întâi șablonul proaspăt (#150), deci editorul apare
+  // după o cerere: fazele se deschid abia după ce e pe ecran.
+  await page.getByRole('heading', { level: 1, name: /^(Editează șablonul|Șablon nou)$/ }).waitFor({ timeout: 30_000 })
+  await page.locator('section[aria-labelledby="faze-sablon"]').waitFor({ timeout: 30_000 })
   const all = page.getByRole('button', { name: 'Extinde toate fazele' })
   if (await all.count()) await all.click()
   for (let guard = 0; guard < 50; guard++) {

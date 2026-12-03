@@ -530,7 +530,9 @@ test('nume unice: 409 cu mesaj sub nume; duplicarea cere confirmare și numește
   await page.getByPlaceholder('Ex: Proiect Standard').fill(name)
   // Ciorna se creează după nume și prima fază (#150, D8).
   await addEditorPhase(page, 'Faza 1')
-  await expect(page.getByText(`Există deja un șablon numit «${name}». Alege alt nume.`)).toBeVisible({ timeout: 15_000 })
+  // Mesajul stă sub nume (și se repetă în starea salvării, „Nesalvat: …”).
+  const nameField = page.locator('label').filter({ has: page.getByPlaceholder('Ex: Proiect Standard') })
+  await expect(nameField).toContainText(`Există deja un șablon numit «${name}». Alege alt nume.`, { timeout: 15_000 })
   await expect(page.getByRole('heading', { name: 'Șablon nou' })).toBeVisible()
   // Ciornele n-au „Anulează”; ieșirea din fâșia de locație întreabă, fiindcă nimic nu s-a putut salva.
   await page.getByRole('navigation', { name: 'Locație' }).getByRole('button', { name: 'Șabloane' }).click()
