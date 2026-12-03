@@ -2,7 +2,7 @@
 
 import { memo, useRef } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUp, ChevronRight, Copy, Edit2, FileText, GripVertical, Paperclip, Pencil, Plus, Trash2, Upload,
+  AlertCircle, ArrowDown, ArrowUp, ChevronRight, Copy, Edit2, FileText, GripVertical, Loader2, Paperclip, Pencil, Plus, Trash2, Upload,
 } from 'lucide-react'
 import RowActionsMenu from '@/components/RowActionsMenu'
 import { IconButton } from '@/components/ui/IconButton'
@@ -104,7 +104,7 @@ const DocRow = memo(function DocRow({
           )}
         </div>
         {nameError && <p className="mt-0.5 text-xs text-[var(--sg-danger)]">Numele documentului este obligatoriu.</p>}
-        {fileError && <p className="mt-0.5 text-xs text-[var(--sg-danger)]">Documentul de trimis are nevoie de fișier atașat.</p>}
+        {fileError && doc.uploadState !== 'failed' && <p className="mt-0.5 text-xs text-[var(--sg-danger)]">Documentul de trimis are nevoie de fișier atașat.</p>}
         {doc.description && <p className="mt-0.5 text-xs leading-5 text-ink-soft">{doc.description}</p>}
         {hasFiles && (
           <p className={`mt-0.5 flex items-start gap-1 text-xs leading-5 ${hasMissingTemplateAttachment(doc) ? 'text-[var(--sg-warn)]' : 'text-[var(--sg-accent)]'}`}>
@@ -115,6 +115,25 @@ const DocRow = memo(function DocRow({
               ...doc.templateAttachments.map(a => `${a.original_name || a.storage_path.split('/').pop() || 'fișier atașat'}${a.missing_at ? ' (indisponibil)' : ''}`),
               ...doc.templateFiles.map(file => file.name),
             ].filter(Boolean).join(', ')}</span>
+          </p>
+        )}
+        {/* Fișierele se urcă la atașare (#150, D9); salvarea așteaptă după ele. */}
+        {doc.uploadState === 'uploading' && (
+          <p className="mt-0.5 flex items-center gap-1 text-xs text-ink-soft">
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Se încarcă…
+          </p>
+        )}
+        {doc.uploadState === 'failed' && (
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[var(--sg-danger)]">
+            Fișierul nu s-a încărcat.
+            <button
+              type="button"
+              onClick={() => actions.retryUpload(phaseId, activityId, doc.id)}
+              data-tooltip="Încearcă din nou să încarci fișierul"
+              className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2 hover:no-underline pointer-fine:min-h-0"
+            >
+              Reîncearcă
+            </button>
           </p>
         )}
       </div>

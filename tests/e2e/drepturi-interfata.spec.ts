@@ -1017,7 +1017,8 @@ test('Creează și modifică ciorne de șablon — toți, din editor', async ({ 
       await page.getByRole('button', { name: 'Șablon nou' }).first().click()
       await page.getByLabel('Nume șablon').fill(name)
       await addEditorPhase(page, 'Etapa întâi')
-      await page.getByRole('button', { name: 'Creează template' }).click()
+      // Ciorna se salvează singură (#150); „Gata” trimite ce a rămas și închide.
+      await page.getByRole('button', { name: 'Gata', exact: true }).click()
       await stored('s-ciorne', person.who, 'creează o ciornă din editor', 'draft', async () => {
         const { data } = await service.from('project_templates').select('id, status').eq('name', name).maybeSingle()
         if (data) created.templates.add(data.id)
@@ -1031,7 +1032,7 @@ test('Creează și modifică ciorne de șablon — toți, din editor', async ({ 
     await page.goto('/admin/templates')
     await templateAction(page, ADMIN_DRAFT_NAME, 'Editează')
     await addEditorPhase(page, phaseName)
-    await page.getByRole('button', { name: 'Salvează modificările' }).click()
+    await page.getByRole('button', { name: 'Gata', exact: true }).click()
     await stored('s-ciorne', 'junior', 'modifică ciorna altcuiva din editor', 'faza adăugată', async () => {
       const { data } = await service.from('template_phases').select('id').eq('template_id', ADMIN_DRAFT).eq('name', phaseName).maybeSingle()
       return data?.id as string | undefined
@@ -1194,7 +1195,8 @@ test('Aplică modificările în proiectele existente — doar adminul vede etich
     })),
   }))
   phases.push({ id: `nou-${randomUUID()}`, name: `Fază de propagat ${STAMP}`, project_status_id: statusId, activities: [] })
-  await must(SA, 'PUT', `/api/admin/templates/${TPL}/tree`, { name: template.name, description: template.description, phases })
+  // Versiunea de la care pornește salvarea (#150): fără ea, serverul răspunde 428.
+  await must(SA, 'PUT', `/api/admin/templates/${TPL}/tree`, { name: template.name, description: template.description, phases, base_version: template.tree_version })
 
   const label = 'Modificări neaplicate în proiecte'
   for (const person of [SA, JA]) {

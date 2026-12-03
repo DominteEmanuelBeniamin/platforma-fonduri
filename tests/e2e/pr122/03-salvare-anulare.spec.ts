@@ -8,6 +8,10 @@ import type { Page, Route } from '@playwright/test'
  * Flux 3 — salvarea șablonului nu se întrerupe (S-29) și „Anulează” cere
  * confirmare doar când ai ce pierde (D12, Z-02).
  *
+ * De la #150, ciornele se salvează singure, iar „Gata” salvează ce a rămas și
+ * închide; „Anulează” și confirmarea de renunțare au rămas la șabloanele
+ * publicate, deci al doilea scenariu rulează pe unul publicat.
+ *
  * Singura intervenție în rețea: răspunsul salvării e ținut până îl eliberează
  * testul (`route.fetch()` — cererea ajunge întreagă la server).
  */
@@ -38,30 +42,29 @@ function templateSnapshot(templateId: string) {
 }
 
 test.describe('Flux 3 — salvarea nu se întrerupe, „Anulează” cere confirmare', () => {
-  test('dublu clic pe „Creează” face o singură salvare; ieșirea din pagină în timpul ei cere confirmare', async ({ team, as, seeds }) => {
+  test('dublu clic pe „Gata” cât ciorna nouă se creează: un singur șablon; ieșirea din pagină în timpul ei cere confirmare', async ({ team, as, seeds }) => {
     const page = await as(team.admin)
     const list = new TemplatesListPage(page)
     const editor = new TemplateEditorPage(page)
     const name = `${PREFIX} dublu ${tag()}`
     await list.goto()
+    // Crearea pleacă singură, după nume și prima fază (#150, D8): răspunsul ei
+    // e ținut de la început.
+    const hold = holdResponses(page, '**/api/admin/templates', 'POST')
+    await hold.install()
     await list.newTemplate.click()
     await editor.expectOpen()
     await editor.name.fill(name)
     await editor.addPhaseNamed('Faza unică 1')
+    await expect.poll(() => hold.seen.length).toBe(1)
     await editor.addPhaseNamed('Faza unică 2')
 
-    const hold = holdResponses(page, '**/api/admin/templates', 'POST')
-    await hold.install()
     const dialogs: string[] = []
     page.on('dialog', dialog => { dialogs.push(dialog.type()); void dialog.dismiss() })
 
     await editor.save.dblclick()
     await expect(editor.save).toHaveAttribute('aria-busy', 'true')
-    await expect(editor.cancel).toHaveAttribute('aria-disabled', 'true')
-    // „Anulează” și „Șabloane” din fâșie nu închid editorul cât se salvează.
-    // „Anulează” e doar `aria-disabled`, deci un om îl poate apăsa: clic real cu mausul.
-    const cancelBox = (await editor.cancel.boundingBox())!
-    await page.mouse.click(cancelBox.x + cancelBox.width / 2, cancelBox.y + cancelBox.height / 2)
+    // „Șabloane” din fâșie nu închide editorul cât se salvează.
     await page.getByRole('navigation', { name: 'Locație' }).getByRole('button', { name: 'Șabloane' }).click()
     await expect(editor.heading).toHaveText('Șablon nou')
     await expect(editor.discardDialog().root).toHaveCount(0)
@@ -75,7 +78,8 @@ test.describe('Flux 3 — salvarea nu se întrerupe, „Anulează” cere confir
     hold.release()
     await expect(editor.heading).toHaveCount(0)
     await expect(list.menuButton(name)).toBeVisible()
-    expect(hold.seen, 'câte salvări au plecat').toEqual(['POST /api/admin/templates'])
+    // O singură creare; a doua fază a plecat după ea, ca actualizare.
+    expect(hold.seen, 'câte creări au plecat').toEqual(['POST /api/admin/templates'])
     const rows = sqlJson<{ id: string; phases: string[] }[]>(`select coalesce(json_agg(json_build_object('id', t.id, 'phases', (select json_agg(p.name order by p.order_index) from template_phases p where p.template_id=t.id))), '[]') from project_templates t where t.name=${q(name)}`)
     for (const row of rows) seeds.templates.add(row.id)
     expect(rows.map(r => r.phases)).toEqual([['Faza unică 1', 'Faza unică 2']])
@@ -84,6 +88,7 @@ test.describe('Flux 3 — salvarea nu se întrerupe, „Anulează” cere confir
   test('„Anulează”: fără modificări închide direct; cu modificări întreabă, refuzul le păstrează, confirmarea lasă baza neschimbată', async ({ team, as, seeds }) => {
     const template = await seedTemplate({
       label: `anulare ${tag()}`,
+      status: 'published',
       phases: [{ name: 'Faza 1', activities: [{ name: 'Activitate 1' }] }, { name: 'Faza 2' }],
     })
     seeds.templates.add(template.id)

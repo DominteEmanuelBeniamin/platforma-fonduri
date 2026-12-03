@@ -233,7 +233,8 @@ function editorTree(template: Json, extraPhase?: string) {
   if (extraPhase) {
     phases.push({ id: `nou-${randomUUID()}`, name: extraPhase, project_status_id: statusId, activities: [] })
   }
-  return { name: template.name, description: template.description, phases }
+  // Versiunea de la care pornește salvarea (#150): fără ea, serverul răspunde 428.
+  return { name: template.name, description: template.description, phases, base_version: template.tree_version }
 }
 
 async function createTemplate(by: Person, name: string) {
