@@ -29,21 +29,38 @@ export function activityColumnsTemplate({ visibility, actions, select = false }:
 }
 
 /**
- * Antetul coloanelor — doar în forma lată; pe fișe, celulele își spun singure.
- * Etichetele sunt doar pentru ochi; căsuța din antet (`select`, când tabelul
- * are coloana selecției) e un control adevărat, deci nu stă sub `aria-hidden`.
+ * Un rând de antet pe coloane — doar în forma lată; pe fișe, celulele își spun
+ * singure. Etichetele sunt doar pentru ochi, deci rândul lor e `aria-hidden`.
+ * Căsuța selecției (`select`, când tabelul are coloana ei) e un control
+ * adevărat: nu intră sub `aria-hidden`, ci stă deasupra primei coloane, a cărei
+ * celulă din rândul etichetelor rămâne goală (#152).
  */
+export function HeaderRow({ select, className, children }: { select?: ReactNode; className: string; children: ReactNode }) {
+  const hasSelect = select !== undefined && select !== null && select !== false
+  return (
+    <div className="relative hidden @min-[50rem]:block">
+      <div aria-hidden="true" className={`grid text-[11px] font-medium text-ink-faint ${className}`}>
+        {hasSelect && <div />}
+        {children}
+      </div>
+      {hasSelect && (
+        <div className="absolute inset-y-0 left-0 flex w-(--table-select-col) items-center justify-center">{select}</div>
+      )}
+    </div>
+  )
+}
+
+/** Antetul coloanelor activităților. */
 export function ColumnHeader({ labels, first, select }: { labels: string[]; first: string; select?: ReactNode }) {
   return (
-    <div className="hidden h-8 border-b border-rule text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--cols)">
-      {select !== undefined && <span className="flex items-center justify-center">{select}</span>}
-      <span aria-hidden="true" className="flex items-center pl-9">{first}</span>
+    <HeaderRow select={select} className="h-8 grid-cols-(--cols) border-b border-rule">
+      <span className="flex items-center pl-9">{first}</span>
       {labels.map((label, i) => (
-        <span aria-hidden="true" key={`${label}-${i}`} className="flex items-center justify-center px-2 text-center leading-tight">
+        <span key={`${label}-${i}`} className="flex items-center justify-center px-2 text-center leading-tight">
           {label}
         </span>
       ))}
-    </div>
+    </HeaderRow>
   )
 }
 

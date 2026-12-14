@@ -8,8 +8,10 @@ import { useEffect, useRef, type InputHTMLAttributes } from 'react'
  * prin `indeterminate`, care nu există ca atribut HTML, doar ca proprietate.
  *
  * Ținta are 44 px pe touch și 24 px cu mausul (WCAG 2.5.8); pătratul desenat
- * rămâne 16 px, centrat în ea. Numele accesibil e obligatoriu: într-un tabel,
- * căsuța n-are text lângă ea.
+ * rămâne 16 px, centrat în ea. Inputul e ținta însăși, fără aspect propriu
+ * (`appearance-none`), nu un strat la opacitate 0: așa nu seamănă cu un
+ * control ascuns până la hover, iar inelul de focus se desenează pe pătrat.
+ * Numele accesibil e obligatoriu: într-un tabel, căsuța n-are text lângă ea.
  */
 export function Checkbox({
   label,
@@ -34,7 +36,7 @@ export function Checkbox({
         ref={ref}
         type="checkbox"
         aria-label={label}
-        className="peer absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+        className="peer absolute inset-0 m-0 h-full w-full cursor-pointer appearance-none border-0 bg-transparent focus-visible:outline-none disabled:cursor-not-allowed"
       />
       <span
         aria-hidden="true"

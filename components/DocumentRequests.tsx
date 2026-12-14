@@ -46,7 +46,7 @@ import { isRequestFinal, mergeVisibleOrder } from '@/lib/completion'
 import { countLabel } from '@/lib/count-label'
 import HiddenFinalRow from './HiddenFinalRow'
 import { CELL, DeadlineCell, StatusCell, formatShortDate } from './project-table/cells'
-import { activityColumnsTemplate } from './project-table/TableGroup'
+import { HeaderRow, activityColumnsTemplate } from './project-table/TableGroup'
 import { GroupCheckbox, RowCheckbox, useSelection } from './project-table/selection'
 import { closedRequestClientNote, displayedRequestStatus, requestStatusInfo, type RequestStatus } from '@/lib/request-status'
 import { PROJECT_CLOSED_CLIENT_NOTE } from '@/lib/project-lifecycle'
@@ -1079,14 +1079,16 @@ export default function DocumentRequests({
               </p>
             ) : (
               <>
-                <div className="hidden h-8 border-b border-rule text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--sent-cols)">
-                  {selectable && <GroupCheckbox keys={sentKeys} label="Selectează toate documentele trimise clientului" />}
-                  <span aria-hidden="true" className="flex items-center pl-3">Document</span>
-                  <span aria-hidden="true" className="flex items-center px-2">Fișiere</span>
-                  <span aria-hidden="true" className="flex items-center justify-center">Trimis la</span>
-                  {isAdminOrConsultant && <span aria-hidden="true" className="flex items-center justify-center">Vizibil clientului</span>}
-                  {canChange && <span aria-hidden="true" />}
-                </div>
+                <HeaderRow
+                  className="h-8 grid-cols-(--sent-cols) border-b border-rule"
+                  select={selectable ? <GroupCheckbox keys={sentKeys} label="Selectează toate documentele trimise clientului" /> : undefined}
+                >
+                  <span className="flex items-center pl-3">Document</span>
+                  <span className="flex items-center px-2">Fișiere</span>
+                  <span className="flex items-center justify-center">Trimis la</span>
+                  {isAdminOrConsultant && <span className="flex items-center justify-center">Vizibil clientului</span>}
+                  {canChange && <span />}
+                </HeaderRow>
                 {shownOutgoingDocs.map((doc: DocumentRequest) => (
                   <div
                     key={doc.id}
@@ -1174,15 +1176,17 @@ export default function DocumentRequests({
                 coloane, un singur antet. Doar „Cereri generale”, fără rând de
                 activitate deasupra, are antetul lui — doar pe coloane. */}
             {!activityId && (
-              <div className="hidden h-7 border-b border-rule/70 text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--req-cols)">
-                {selectable && <GroupCheckbox keys={requestKeys} label="Selectează toate cererile generale" />}
-                <span aria-hidden="true" className="col-span-2 flex items-center pl-6">Cerere</span>
-                <span aria-hidden="true" className="flex items-center justify-center">Status</span>
-                <span aria-hidden="true" className="flex items-center justify-center">Documente</span>
-                <span aria-hidden="true" className="flex items-center justify-center">Termen</span>
-                {isAdminOrConsultant && <span aria-hidden="true" className="flex items-center justify-center">Vizibil clientului</span>}
-                {canChange && <span aria-hidden="true" />}
-              </div>
+              <HeaderRow
+                className="h-7 grid-cols-(--req-cols) border-b border-rule/70"
+                select={selectable ? <GroupCheckbox keys={requestKeys} label="Selectează toate cererile generale" /> : undefined}
+              >
+                <span className="col-span-2 flex items-center pl-6">Cerere</span>
+                <span className="flex items-center justify-center">Status</span>
+                <span className="flex items-center justify-center">Documente</span>
+                <span className="flex items-center justify-center">Termen</span>
+                {isAdminOrConsultant && <span className="flex items-center justify-center">Vizibil clientului</span>}
+                {canChange && <span />}
+              </HeaderRow>
             )}
             {/* Sub o activitate n-are antet; căsuța cererilor ei stă pe un rând
                 subțire, deasupra lor, pe ambele forme ale tabelului (#152). */}
