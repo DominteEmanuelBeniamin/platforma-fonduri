@@ -37,6 +37,8 @@ export default function ActivityRow({
   showPublishedStatus,
   onPublish,
   publishBlockers,
+  clientVisible,
+  hiddenBecause,
   onSetDeadline,
   actions,
   renaming,
@@ -64,6 +66,10 @@ export default function ActivityRow({
   showPublishedStatus: boolean
   onPublish: () => void
   publishBlockers?: string[]
+  /** Clientul o vede cu adevărat: publicată și cu faza publicată (#152). */
+  clientVisible?: boolean
+  /** De ce nu o vede, deși e publicată: „faza „X” e în pregătire”. */
+  hiddenBecause?: string | null
   onSetDeadline?: (value: string) => Promise<void> | void
   actions?: ReactNode
   renaming?: boolean
@@ -139,6 +145,8 @@ export default function ActivityRow({
                 showPublishedStatus={showPublishedStatus}
                 onPublish={onPublish}
                 blockers={publishBlockers}
+                clientVisible={clientVisible}
+                hiddenBecause={hiddenBecause}
                 compact
                 size="sm"
               />

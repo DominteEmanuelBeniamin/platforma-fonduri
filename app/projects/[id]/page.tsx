@@ -31,6 +31,7 @@ import {
   ChevronsUpDown,
   Upload,
   PanelLeftOpen,
+  CircleDashed,
 } from 'lucide-react'
 
 import {
@@ -72,7 +73,9 @@ import UnifiedSearchDialog from '@/components/UnifiedSearchDialog'
 import CalendarSurface from '@/components/calendar/CalendarSurface'
 import { buildSearchIndex, type SearchResult } from '@/lib/projectSearch'
 import { buildProjectChatHref } from '@/lib/project-chat-links'
-import { isClientVisibleActivity, isClientVisibleDocument, isClientVisiblePhase } from '@/lib/client-visibility'
+import { clientHiddenReason, isClientVisibleActivity, isClientVisibleDocument, isClientVisiblePhase } from '@/lib/client-visibility'
+import { clientVisibilitySummary } from '@/lib/client-visibility-summary'
+import { ClientVisibilityCount } from '@/components/project-table/ClientVisibilityCount'
 import { publishBlockers } from '@/lib/publish-rules'
 import { serverMessage, transitionFailureVariant } from '@/lib/api-error'
 import { activityDuplicateConfirm, activityDuplicatedMessage, phaseDuplicateConfirm, phaseDuplicatedMessage } from '@/lib/duplication-summary'
@@ -364,6 +367,9 @@ function ProjectDetailsContent() {
       isClientVisibleDocument(req) && (!req.client_notified_at || req.has_unnotified_review)
     )
   }, [phases, allDocRequests])
+
+  /** Ce vede clientul, din cât (#152): antetul fiecărui grup și banda de sus. */
+  const visibilitySummary = useMemo(() => clientVisibilitySummary(phases, allDocRequests), [phases, allDocRequests])
 
   const handleOpenChat = () => {
     setChatOpen(true)
@@ -1884,6 +1890,20 @@ function ProjectDetailsContent() {
             // Învelișul e containerul după care tabelul își alege forma: pe
             // coloane când are loc, pe fișe când nu (vezi `project-table/cells`).
             <div className="@container py-4 md:px-6">
+              {/* După import, tot proiectul e „În pregătire” (#152): spus o dată,
+                  sus, nu descoperit rând cu rând. Dispare singură la prima
+                  publicare care ajunge la client; n-are buton de închidere. */}
+              {canChange && visibilitySummary.project.total > 0 && visibilitySummary.project.visible === 0 && (
+                <div
+                  role="status"
+                  data-testid="banda-nimic-vizibil"
+                  className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[var(--radius-plate)] border border-dashed border-rule-strong px-4 py-3"
+                  style={{ background: 'var(--sg-draft-soft)' }}
+                >
+                  <CircleDashed className="h-4 w-4 shrink-0" style={{ color: 'var(--sg-draft)' }} strokeWidth={2.25} aria-hidden="true" />
+                  <p className="min-w-0 flex-1 text-sm text-ink">Nimic din acest proiect nu e vizibil clientului încă.</p>
+                </div>
+              )}
               {phases.length === 0 && !focusId && (
                 <div className="mb-7 rounded-[var(--radius-plate)] border border-dashed border-rule-strong px-6 py-12 text-center">
                   <p className="text-base font-semibold text-ink">{isClient ? 'Nicio fază publicată încă' : 'Proiectul n-are încă faze'}</p>
@@ -1915,6 +1935,9 @@ function ProjectDetailsContent() {
                       badges={
                         <>
                           {isPhaseFinal(phase) && <Signal tone="ok">Finalizată</Signal>}
+                          {canEdit && visibilitySummary.byPhase.get(phase.id) && (
+                            <ClientVisibilityCount count={visibilitySummary.byPhase.get(phase.id)!} />
+                          )}
                           <PublishStatusControl
                             status={phase.visibility ?? 'draft'}
                             canPublish={canChange}
@@ -2005,6 +2028,8 @@ function ProjectDetailsContent() {
                             currentDeadline: activity.deadline_at,
                             currentAssignee: activity.assigned_to,
                           })}
+                          clientVisible={isClientVisibleActivity({ ...activity, phase })}
+                          hiddenBecause={clientHiddenReason({ ...activity, phase }, 'activity')}
                           onSetDeadline={canChange ? date => saveActivityDeadline(phase.id, activity.id, date) : undefined}
                           onPublish={() => publishProjectItem(`/api/projects/${projectId}/phases/${phase.id}/activities/${activity.id}`, {
                             title: 'Publică activitatea?',
@@ -2142,6 +2167,7 @@ function ProjectDetailsContent() {
                     collapsed={collapsedGroups.has(SENT_ID)}
                     onToggle={() => toggleGroup(SENT_ID)}
                     meta={isClient ? 'Fișiere trimise de consultant, de citit sau de completat.' : 'Fișiere de citit sau de completat; clientul nu trebuie să răspundă.'}
+                    badges={canEdit ? <ClientVisibilityCount count={visibilitySummary.sent} /> : undefined}
                     actions={canChange ? (
                       <Button
                         variant="secondary"
@@ -2184,8 +2210,9 @@ function ProjectDetailsContent() {
                     collapsed={collapsedGroups.has(GENERAL_ID)}
                     onToggle={() => toggleGroup(GENERAL_ID)}
                     meta="Cereri de documente care nu țin de o anumită fază."
-                    badges={
-                      (perms.reassign_project || (projectClosed && profile?.role === 'admin')) ? (
+                    badges={<>
+                      {canEdit && <ClientVisibilityCount count={visibilitySummary.general} />}
+                      {(perms.reassign_project || (projectClosed && profile?.role === 'admin')) ? (
                         <span id="general-consultant" className="scroll-mt-24 md:scroll-mt-48"><AssigneePicker
                           value={project?.general_consultant_id}
                           person={project?.general_consultant}
@@ -2199,8 +2226,8 @@ function ProjectDetailsContent() {
                         <span className="text-xs text-ink-soft">
                           {project?.general_consultant ? profileDisplayName(project.general_consultant) : 'Neatribuit'}
                         </span>
-                      )
-                    }
+                      )}
+                    </>}
                   >
                     <div id="general-requests" className="scroll-mt-24 md:scroll-mt-48">
                       <DocumentRequests

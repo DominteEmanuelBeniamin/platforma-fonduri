@@ -34,6 +34,7 @@ import RequestFormDialog from './document-requests/RequestFormDialog'
 import ClientUploadDialog from './document-requests/ClientUploadDialog'
 import { buildPreviewPageUrl, isPreviewableFile, openInNewTab, downloadUrl } from '@/lib/file-preview'
 import { publishBlockers } from '@/lib/publish-rules'
+import { clientHiddenReason } from '@/lib/client-visibility'
 import {
   getFileExtension,
   validateUploadFile,
@@ -343,6 +344,24 @@ export default function DocumentRequests({
     const activityVisibility = request.activity?.visibility ?? parentActivityVisibility
     return phaseVisibility === 'published' && activityVisibility === 'published'
   }
+
+  // Motivul pentru ochiul tăiat (#152), din aceeași regulă ca serverul. Datele
+  // părinților vin din join-ul cererii; sub o activitate deschisă, din props.
+  const requestHiddenReason = (request: DocumentRequest) => clientHiddenReason({
+    ...request,
+    activity: request.activity_id
+      ? {
+          ...request.activity,
+          name: request.activity?.name ?? activityName,
+          visibility: request.activity?.visibility ?? parentActivityVisibility,
+          phase: {
+            ...request.activity?.phase,
+            name: request.activity?.phase?.name ?? parentPhaseName,
+            visibility: request.activity?.phase?.visibility ?? parentPhaseVisibility,
+          },
+        }
+      : null,
+  }, 'document')
 
   const publishRequest = async (requestId: string) => {
     const copy = getPublishRequestCopy(requestId)
@@ -1074,6 +1093,8 @@ export default function DocumentRequests({
                               canPublish={canChange}
                               showPublishedStatus
                               onPublish={() => publishRequest(doc.id)}
+                              clientVisible={isRequestClientVisible(doc)}
+                              hiddenBecause={requestHiddenReason(doc)}
                               compact
                               size="sm"
                             />
@@ -1218,6 +1239,8 @@ export default function DocumentRequests({
                             showPublishedStatus={isAdminOrConsultant}
                             onPublish={() => publishRequest(req.id)}
                             blockers={requestBlockers(req)}
+                            clientVisible={isRequestClientVisible(req)}
+                            hiddenBecause={requestHiddenReason(req)}
                             compact
                             size="sm"
                           />
