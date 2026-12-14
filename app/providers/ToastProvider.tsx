@@ -6,12 +6,64 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { AlertTriangle } from 'lucide-react'
 import { FeedbackMessage, type FeedbackVariant } from '@/components/FeedbackMessage'
 
-type Toast = { id: number; message: string; variant: FeedbackVariant }
+type ToastAction = { label: string; onClick: () => void }
+/**
+ * Un toast cu buton (#152: „Anulează”, „Anunță clientul”) stă 10 s, nu 5, și
+ * nu dispare cât mausul sau focusul sunt pe el: butonul trebuie să poată fi
+ * apăsat, și de la tastatură. Fără opțiuni, toastul e cel de până acum.
+ */
+type ToastOptions = { action?: ToastAction; duration?: number }
+type Toast = { id: number; message: string; variant: FeedbackVariant; action?: ToastAction; duration: number }
 type ConfirmOptions = { title: string; description: string; confirmText?: string }
 type ConfirmState = ConfirmOptions & { resolve: (confirmed: boolean) => void }
 type ToastContext = {
-  showToast: (message: string, variant?: FeedbackVariant) => void
+  showToast: (message: string, variant?: FeedbackVariant, options?: ToastOptions) => void
   confirm: (options: ConfirmOptions) => Promise<boolean>
+}
+
+const PLAIN_DURATION = 5000
+const ACTION_DURATION = 10000
+
+/** Toastul cu buton: cronometrul se oprește cât e ținut (maus sau focus). */
+function ActionToast({ toast, onDismiss }: { toast: Toast & { action: ToastAction }; onDismiss: (id: number) => void }) {
+  const [held, setHeld] = useState({ hover: false, focus: false })
+  const remaining = useRef(toast.duration)
+  const startedAt = useRef(0)
+  const paused = held.hover || held.focus
+
+  useEffect(() => {
+    if (paused) return
+    startedAt.current = performance.now()
+    const timer = window.setTimeout(() => onDismiss(toast.id), remaining.current)
+    return () => {
+      window.clearTimeout(timer)
+      remaining.current = Math.max(1500, remaining.current - (performance.now() - startedAt.current))
+    }
+  }, [paused, onDismiss, toast.id])
+
+  return (
+    <div
+      className="pointer-events-auto"
+      data-toast-action={toast.action.label}
+      onMouseEnter={() => setHeld(h => ({ ...h, hover: true }))}
+      onMouseLeave={() => setHeld(h => ({ ...h, hover: false }))}
+      onFocus={() => setHeld(h => ({ ...h, focus: true }))}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(h => ({ ...h, focus: false }))
+      }}
+    >
+      <FeedbackMessage variant={toast.variant} onDismiss={() => onDismiss(toast.id)}>
+        <span>{toast.message}</span>
+        <button
+          type="button"
+          onClick={() => { onDismiss(toast.id); toast.action.onClick() }}
+          className="mt-2 flex min-h-11 items-center rounded-[var(--radius-plate)] border border-current px-3 text-xs font-bold transition-colors duration-[120ms] hover:bg-plate/60 pointer-fine:min-h-8"
+        >
+          {toast.action.label}
+        </button>
+      </FeedbackMessage>
+    </div>
+  )
 }
 
 const Ctx = createContext<ToastContext | null>(null)
@@ -33,10 +85,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const dismiss = useCallback((id: number) => setToasts(current => current.filter(toast => toast.id !== id)), [])
-  const showToast = useCallback((message: string, variant: FeedbackVariant = 'info') => {
+  const showToast = useCallback((message: string, variant: FeedbackVariant = 'info', options: ToastOptions = {}) => {
     const id = nextId.current++
-    setToasts(current => [...current.slice(-2), { id, message, variant }])
-    timers.current.push(window.setTimeout(() => dismiss(id), 5000))
+    const duration = options.duration ?? (options.action ? ACTION_DURATION : PLAIN_DURATION)
+    setToasts(current => [...current.slice(-2), { id, message, variant, action: options.action, duration }])
+    // Cel cu buton își ține singur cronometrul (se oprește cât e ținut).
+    if (!options.action) timers.current.push(window.setTimeout(() => dismiss(id), duration))
   }, [dismiss])
   // Ce era focalizat când s-a cerut confirmarea: acolo se întoarce focusul.
   // Radix îl duce doar pe un `Dialog.Trigger`, iar confirmarea n-are unul.
@@ -77,7 +131,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {mounted && createPortal(
         <>
           <div className="pointer-events-none fixed bottom-4 right-4 z-[1000001] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-3">
-            {toasts.map(toast => (
+            {toasts.map(toast => toast.action ? (
+              <ActionToast key={toast.id} toast={toast as Toast & { action: ToastAction }} onDismiss={dismiss} />
+            ) : (
               <div key={toast.id} className="pointer-events-auto">
                 <FeedbackMessage variant={toast.variant} onDismiss={() => dismiss(toast.id)}>{toast.message}</FeedbackMessage>
               </div>

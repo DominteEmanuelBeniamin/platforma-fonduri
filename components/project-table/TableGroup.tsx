@@ -12,10 +12,12 @@ import { ProgressCell } from './cells'
  * și sumarul grupului, ca să rămână aliniate. Coloana „Vizibil clientului” e a
  * echipei; cea de acțiuni („⋯”) apare doar cui poate modifica.
  */
-export type ActivityColumns = { visibility: boolean; actions: boolean }
+export type ActivityColumns = { visibility: boolean; actions: boolean; select?: boolean }
 
-export function activityColumnsTemplate({ visibility, actions }: ActivityColumns): string {
+export function activityColumnsTemplate({ visibility, actions, select = false }: ActivityColumns): string {
   return [
+    // Căsuțele selecției (#152), la stânga săgeții; doar cui poate modifica.
+    select && 'var(--table-select-col)',
     'minmax(10rem,1fr)',        // Activitate
     'minmax(7rem,9.5rem)',      // Responsabil
     '10rem',                    // Status — încape „Document respins” pe un rând
@@ -26,16 +28,18 @@ export function activityColumnsTemplate({ visibility, actions }: ActivityColumns
   ].filter(Boolean).join(' ')
 }
 
-/** Antetul coloanelor — doar în forma lată; pe fișe, celulele își spun singure. */
-export function ColumnHeader({ labels, first }: { labels: string[]; first: string }) {
+/**
+ * Antetul coloanelor — doar în forma lată; pe fișe, celulele își spun singure.
+ * Etichetele sunt doar pentru ochi; căsuța din antet (`select`, când tabelul
+ * are coloana selecției) e un control adevărat, deci nu stă sub `aria-hidden`.
+ */
+export function ColumnHeader({ labels, first, select }: { labels: string[]; first: string; select?: ReactNode }) {
   return (
-    <div
-      aria-hidden="true"
-      className="hidden h-8 border-b border-rule text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--cols)"
-    >
-      <span className="flex items-center pl-9">{first}</span>
+    <div className="hidden h-8 border-b border-rule text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--cols)">
+      {select !== undefined && <span className="flex items-center justify-center">{select}</span>}
+      <span aria-hidden="true" className="flex items-center pl-9">{first}</span>
       {labels.map((label, i) => (
-        <span key={`${label}-${i}`} className="flex items-center justify-center px-2 text-center leading-tight">
+        <span aria-hidden="true" key={`${label}-${i}`} className="flex items-center justify-center px-2 text-center leading-tight">
           {label}
         </span>
       ))}
@@ -92,6 +96,7 @@ export function GroupSummary({
   const wideOnly = 'hidden @min-[50rem]:block'
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2.5 @min-[50rem]:grid @min-[50rem]:min-h-9 @min-[50rem]:grid-cols-(--cols) @min-[50rem]:gap-0 @min-[50rem]:p-0">
+      {columns.select && <span className={wideOnly} />}
       {/* Fără etichetă, „0/18” și dunga nu spuneau ce sunt (S-01). */}
       <span className="text-[11px] font-medium text-ink-faint @min-[50rem]:flex @min-[50rem]:items-center @min-[50rem]:pl-9">
         Total<span className="@min-[50rem]:hidden">:</span>
@@ -140,6 +145,7 @@ export default function TableGroup({
   badges,
   meta,
   actions,
+  select,
   columns,
   renaming,
   renameLoading,
@@ -163,6 +169,11 @@ export default function TableGroup({
   /** Textul mic de după titlu: „3 din 5 activități finalizate”. */
   meta?: string
   actions?: ReactNode
+  /**
+   * Căsuța grupului (#152), în titlu doar pe fișe: pe coloane stă în antetul
+   * coloanelor, care pe fișe nu se vede.
+   */
+  select?: ReactNode
   /** Șablonul de coloane, pus ca `--cols` pentru antet, rânduri și sumar. */
   columns?: string
   renaming?: boolean
@@ -187,6 +198,7 @@ export default function TableGroup({
       style={columns ? ({ '--cols': columns } as CSSProperties) : undefined}
     >
       <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 pb-1.5">
+        {select && <span className="-ml-1 flex @min-[50rem]:hidden">{select}</span>}
         <button
           type="button"
           onClick={onToggle}

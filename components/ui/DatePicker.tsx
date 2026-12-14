@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { DayPicker } from 'react-day-picker'
 import { ro } from 'react-day-picker/locale'
 import { CalendarDays, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react'
+import type { DatePreset } from '@/lib/deadline-presets'
 
 /**
  * Calendarul aplicației, pe `react-day-picker` — aceeași bibliotecă pe care o
@@ -38,18 +39,45 @@ function startOfToday() {
 const NAV_BUTTON =
   'inline-flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-[var(--radius-plate)] text-ink-soft transition-colors duration-[120ms] hover:bg-paper-sunk hover:text-ink disabled:opacity-40'
 
-/** Calendarul propriu-zis: o lună, săptămâna de luni, în română. */
+const PRESET_BUTTON =
+  'inline-flex min-h-8 items-center rounded-[var(--radius-plate)] border border-rule px-2 text-xs font-medium text-ink-soft transition-colors duration-[120ms] hover:border-[var(--sg-accent)] hover:bg-[var(--sg-accent-soft)] hover:text-[var(--sg-accent-ink)] pointer-coarse:min-h-11'
+
+/**
+ * Calendarul propriu-zis: o lună, săptămâna de luni, în română. Cu `presets`
+ * (#152), butoane deasupra lunii: „Mâine”, „Peste o săptămână”… Cu `minToday`,
+ * o presetare din trecut nu apare.
+ */
 export function Calendar({
   selected,
   onSelect,
   minToday = false,
+  presets,
 }: {
   selected: Date | undefined
   onSelect: (date: Date) => void
   /** Nu se aleg zile din trecut (termenele noi). */
   minToday?: boolean
+  presets?: DatePreset[]
 }) {
+  const today = toDayString(startOfToday())
+  const shown = (presets ?? []).filter(preset => !minToday || preset.date >= today)
   return (
+    <>
+    {shown.length > 0 && (
+      <div role="group" aria-label="Alegeri rapide" className="mb-2 flex max-w-[16rem] flex-wrap gap-1.5 pointer-coarse:max-w-[19rem]">
+        {shown.map(preset => (
+          <button
+            key={preset.label}
+            type="button"
+            className={PRESET_BUTTON}
+            data-tooltip={parseDay(preset.date)?.toLocaleDateString('ro-RO', { weekday: 'long', day: 'numeric', month: 'long' })}
+            onClick={() => onSelect(parseDay(preset.date)!)}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+    )}
     <DayPicker
       mode="single"
       locale={ro}
@@ -88,6 +116,7 @@ export function Calendar({
         hidden: 'invisible',
       }}
     />
+    </>
   )
 }
 
@@ -99,6 +128,7 @@ function CalendarPanel({
   allowClear,
   onClear,
   saving,
+  presets,
 }: {
   value: string | null | undefined
   onSelect: (day: string) => void
@@ -106,11 +136,12 @@ function CalendarPanel({
   allowClear: boolean
   onClear?: () => void
   saving: boolean
+  presets?: DatePreset[]
 }) {
   return (
     <>
       <div className={saving ? 'pointer-events-none opacity-60' : ''}>
-        <Calendar selected={parseDay(value)} minToday={minToday} onSelect={date => onSelect(toDayString(date))} />
+        <Calendar selected={parseDay(value)} minToday={minToday} presets={presets} onSelect={date => onSelect(toDayString(date))} />
       </div>
       <div className="mt-2 flex items-center justify-between gap-2 border-t border-rule pt-2">
         <button data-tooltip="Termenul: azi"
@@ -201,6 +232,7 @@ export function DatePopover({
   onClear,
   saving = false,
   label = 'Termen limită',
+  presets,
 }: {
   anchorRef: RefObject<HTMLElement | null>
   value: string | null | undefined
@@ -212,6 +244,8 @@ export function DatePopover({
   onClear?: () => void
   saving?: boolean
   label?: string
+  /** Alegeri rapide deasupra lunii (#152). */
+  presets?: DatePreset[]
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
@@ -272,7 +306,7 @@ export function DatePopover({
       style={style}
       className="z-[1000000] rounded-[var(--radius-plate-lg)] border border-rule bg-plate p-3 shadow-[var(--sg-lift)] max-[350px]:pointer-coarse:p-0"
     >
-      <CalendarPanel value={value} onSelect={onSelect} minToday={minToday} allowClear={allowClear} onClear={onClear} saving={saving} />
+      <CalendarPanel value={value} onSelect={onSelect} minToday={minToday} allowClear={allowClear} onClear={onClear} saving={saving} presets={presets} />
     </div>,
     host,
   )

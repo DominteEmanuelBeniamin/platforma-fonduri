@@ -1,6 +1,6 @@
 'use client'
 
-import type { ComponentPropsWithoutRef, ReactNode } from 'react'
+import { useRef, type ComponentPropsWithoutRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
@@ -22,21 +22,62 @@ export const Sheet = Dialog.Root
 export const SheetTrigger = Dialog.Trigger
 export const SheetClose = Dialog.Close
 
+/** Cât trebuie trasă foaia în jos ca să se închidă. */
+const DRAG_CLOSE_PX = 80
+
 export function SheetContent({
   children,
   className = '',
   ...rest
 }: ComponentPropsWithoutRef<typeof Dialog.Content>) {
+  const contentRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const drag = useRef<{ startY: number; dy: number } | null>(null)
+
+  // Trasă în jos de mâner, foaia o urmează; lăsată după 80px se închide,
+  // altfel revine. Ca pe telefon, unde așa se închid foile (#152).
+  const follow = (dy: number) => {
+    if (contentRef.current) contentRef.current.style.transform = dy > 0 ? `translateY(${dy}px)` : ''
+  }
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    drag.current = { startY: event.clientY, dy: 0 }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return
+    drag.current.dy = Math.max(0, event.clientY - drag.current.startY)
+    follow(drag.current.dy)
+  }
+  const onPointerEnd = () => {
+    const dy = drag.current?.dy ?? 0
+    drag.current = null
+    if (dy > DRAG_CLOSE_PX) closeRef.current?.click()
+    else follow(0)
+  }
+
   return (
     <Dialog.Portal>
       <Dialog.Overlay className="sheet-fade-in fixed inset-0 z-[1000000]" style={{ backgroundColor: 'rgb(22 24 28 / 0.45)' }} />
       <Dialog.Content
         {...rest}
+        ref={contentRef}
         className={`sheet-slide-up fixed inset-x-0 bottom-0 z-[1000001] flex max-h-[85dvh] flex-col rounded-t-[var(--radius-plate-lg)] border border-b-0 border-rule bg-plate pb-[max(1rem,env(safe-area-inset-bottom))] focus:outline-none ${className}`}
         style={{ boxShadow: 'var(--sg-lift)' }}
       >
-        {/* Mânerul arată că e o foaie peste pagină; se închide din X sau atingând fundalul. */}
-        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-rule-strong" aria-hidden="true" />
+        {/* Mânerul arată că e o foaie peste pagină; se închide din X, atingând
+            fundalul sau trăgând-o în jos de el. */}
+        <div
+          aria-hidden="true"
+          data-sheet-handle
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerEnd}
+          onPointerCancel={onPointerEnd}
+          className="flex shrink-0 cursor-grab touch-none justify-center pb-1 pt-2 active:cursor-grabbing"
+        >
+          <div className="h-1 w-10 rounded-full bg-rule-strong" />
+        </div>
+        <Dialog.Close ref={closeRef} tabIndex={-1} aria-hidden="true" className="sr-only" />
         {children}
       </Dialog.Content>
     </Dialog.Portal>

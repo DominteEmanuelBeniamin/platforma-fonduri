@@ -64,6 +64,13 @@ import DocumentModal from '@/components/DocumentModal'
 import ProjectDocumentsView from '@/components/ProjectDocumentsView'
 import TableGroup, { ColumnHeader, GroupSummary, activityColumnsTemplate, type SummarySegment } from '@/components/project-table/TableGroup'
 import ActivityRow from '@/components/project-table/ActivityRow'
+import BulkBar, { SelectionAnnouncer } from '@/components/project-table/BulkBar'
+import { GroupCheckbox, SelectionProvider } from '@/components/project-table/selection'
+import { useTableSelection } from '@/hooks/useTableSelection'
+import { bulkDayLabel, bulkResultMessage, restoreValues } from '@/lib/bulk-messages'
+import { countLabel } from '@/lib/count-label'
+import { toDayString } from '@/components/ui/DatePicker'
+import type { BulkAction, BulkResult, RestoreValue } from '@/lib/project-bulk-plan'
 import { AssigneePicker } from '@/components/project-table/AssigneePicker'
 import { formatShortDate } from '@/components/project-table/cells'
 import { activityStatus, deadlineRange, requestTone, startOfToday } from '@/lib/activity-status'
@@ -704,13 +711,38 @@ function ProjectDetailsContent() {
     patchActivityField(phaseId, activityId, { assigned_to: assignedTo, ...(projectClosed ? { prepare_reopen: true } : {}) }, 'Nu am putut atribui consultantul. Reîncearcă.')
 
   const saveActivityDeadline = async (phaseId: string, activityId: string, deadline: string) => {
+    // Cererile nu moștenesc pe ascuns termenul activității (#152, decizia 12):
+    // calendarul, regulile și clientul citesc termenul fiecărei cereri. Se
+    // oferă copierea, explicit, celor fără termen — doar pentru o zi de azi încolo.
+    const withoutDeadline = (allDocRequests as any[]).filter(request =>
+      !request.deleted_at && !request.is_outgoing && request.status !== 'closed' && !request.deadline_at &&
+      (request.activity?.id ?? request.activity_id) === activityId,
+    )
+    const offer = canChange && withoutDeadline.length > 0 && deadline >= toDayString(new Date())
     await patchActivityField(
       phaseId,
       activityId,
       { deadline_at: deadline },
       'Nu am putut salva termenul. Reîncearcă.',
-      'Termenul limită a fost salvat.',
+      offer ? undefined : 'Termenul limită a fost salvat.',
     )
+    if (!offer) return
+    const whom = withoutDeadline.length === 1
+      ? 'cererii fără termen'
+      : `celor ${countLabel(withoutDeadline.length, 'cerere', 'cereri')} fără termen`
+    showToast(`Termenul a fost salvat. Pui ${bulkDayLabel(deadline)} și ${whom}?`, 'info', {
+      action: {
+        label: 'Da',
+        onClick: () => {
+          void applyBulk(
+            { action: 'set_deadline', deadline_at: deadline },
+            { day: deadline },
+            'Nu am putut pune termenul cererilor. Reîncearcă.',
+            withoutDeadline.map(request => ({ kind: 'request' as const, id: request.id })),
+          )
+        },
+      },
+    })
   }
 
   const handleAddActivity = async (phaseId: string, name: string) => {
@@ -1322,8 +1354,11 @@ function ProjectDetailsContent() {
     return `${label}${activity.deadline_at ? ` · termen ${formatShortDate(activity.deadline_at)}` : ''} — ${go}`
   }
 
+  // Căsuțele selecției în bloc (#152): doar cui poate modifica, cât proiectul e
+  // activ, în tabel.
+  const selectionEnabled = canChange && activeView === 'phases' && landingView === 'table'
   // Coloanele tabelului: „Vizibil clientului” e a echipei, „⋯” a cui poate modifica.
-  const tableColumns = { visibility: canEdit, actions: canChange }
+  const tableColumns = { visibility: canEdit, actions: canChange, select: selectionEnabled }
   const tableLabels = [
     'Responsabil', 'Status', 'Documente', 'Termen',
     ...(canEdit ? ['Vizibil clientului'] : []),
@@ -1348,6 +1383,120 @@ function ProjectDetailsContent() {
   const showSentGroup = focusId === SENT_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && r.is_outgoing)
   const sentTitle = isClient ? 'Documente de la consultant' : 'Documente trimise clientului'
   const [sendOpen, setSendOpen] = useState(false)
+
+  // ─── Selecția și acțiunile în bloc (#152) ──────────────────────────────────
+  // Selecția ține de proiect și de vedere (inclusiv faza aleasă din panou):
+  // altundeva pornește goală.
+  const existingSelectionKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const phase of phases) for (const activity of phase.activities ?? []) keys.add(`activity:${activity.id}`)
+    for (const request of allDocRequests as any[]) if (!request.deleted_at) keys.add(`request:${request.id}`)
+    return keys
+  }, [phases, allDocRequests])
+  const selection = useTableSelection({
+    enabled: selectionEnabled,
+    scope: `${projectId}:${activeView}:${landingView}:${focusId ?? ''}`,
+    existing: existingSelectionKeys,
+  })
+  const [bulkBusy, setBulkBusy] = useState(false)
+
+  /** Cererile fără termen ale activităților selectate: „și cererilor fără termen”. */
+  const childRequestsWithoutDeadline = useMemo(() => {
+    const activityIds = new Set(selection.refs.filter(ref => ref.kind === 'activity').map(ref => ref.id))
+    if (activityIds.size === 0) return 0
+    return (allDocRequests as any[]).filter(request =>
+      !request.deleted_at && !request.is_outgoing && request.status !== 'closed' && !request.deadline_at &&
+      activityIds.has(request.activity?.id ?? request.activity_id) && !selection.isSelected(`request:${request.id}`),
+    ).length
+  }, [selection, allDocRequests])
+
+  const postBulk = async (body: Record<string, unknown>) => {
+    const res = await apiFetch(`/api/projects/${projectId}/bulk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { res, data: await res.json().catch(() => null) }
+  }
+
+  /** „Anulează”: valorile de dinainte, doar unde nimeni n-a schimbat între timp. */
+  const undoBulk = async (values: RestoreValue[]) => {
+    setBulkBusy(true)
+    try {
+      const { res, data } = await postBulk({ action: 'restore', items: values.map(({ kind, id }) => ({ kind, id })), values })
+      if (!res.ok) { showToast(data?.message || 'Nu am putut anula. Reîncearcă.', 'error'); return }
+      await refreshContent()
+      const message = bulkResultMessage('restore', (data?.results ?? []) as BulkResult[])
+      showToast(message.text, message.variant)
+    } catch {
+      showToast('Nu am putut anula. Reîncearcă.', 'error')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  /**
+   * Un lot de termen sau de responsabil: o singură cerere de scriere, o singură
+   * reîncărcare, apoi toastul cu ce s-a schimbat, ce s-a sărit și „Anulează”.
+   * Selecția rămâne: următoarea acțiune se face pe aceleași rânduri.
+   */
+  const applyBulk = async (
+    body: { action: BulkAction } & Record<string, unknown>,
+    context: { day?: string; days?: number; assigneeName?: string | null },
+    fallback: string,
+    /** Implicit, selecția; copierea termenului dă cererile ei. */
+    items: { kind: 'phase' | 'activity' | 'request'; id: string }[] = selection.refs,
+  ): Promise<boolean> => {
+    if (bulkBusy || items.length === 0) return false
+    setBulkBusy(true)
+    try {
+      const { res, data } = await postBulk({ ...body, items })
+      if (!res.ok) {
+        const stale = res.status === 409 || res.status === 404
+        showToast(data?.message || data?.error || fallback, stale ? 'warning' : 'error')
+        if (stale) await refreshContent()
+        return false
+      }
+      await refreshContent()
+      const results = (data?.results ?? []) as BulkResult[]
+      const message = bulkResultMessage(body.action, results, context)
+      const undo = restoreValues(results)
+      showToast(message.text, message.variant, undo.length > 0
+        ? { action: { label: 'Anulează', onClick: () => { void undoBulk(undo) } } }
+        : undefined)
+      return true
+    } catch {
+      showToast(fallback, 'error')
+      return false
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const bulkSetDeadline = (day: string, fillChildren: boolean) => applyBulk(
+    { action: 'set_deadline', deadline_at: day, fill_child_requests: fillChildren },
+    { day },
+    'Nu am putut pune termenul. Reîncearcă.',
+  )
+  const bulkShiftDeadline = (days: number, weekend: 'friday' | 'keep') => applyBulk(
+    { action: 'shift_deadline', days, weekend },
+    { days },
+    'Nu am putut muta termenele. Reîncearcă.',
+  )
+  const bulkAssign = (assignee: string | null) => applyBulk(
+    { action: 'assign', assigned_to: assignee },
+    { assigneeName: assignee ? profileDisplayName(projectMembers.find(member => member.id === assignee)) : null },
+    'Nu am putut atribui. Reîncearcă.',
+  )
+
+  /** Cheile căsuței din antetul unui grup: rândurile care trec de filtre. */
+  const activityKeys = (activities: ProjectActivity[]) => activities.map(activity => `activity:${activity.id}`)
+  const generalRequestKeys = useMemo(() => (allDocRequests as any[])
+    .filter(request => !request.deleted_at && !request.is_outgoing && !(request.activity?.id ?? request.activity_id) && !hidden.requests.has(request.id))
+    .map(request => `request:${request.id}`), [allDocRequests, hidden])
+  const sentRequestKeys = useMemo(() => (allDocRequests as any[])
+    .filter(request => !request.deleted_at && request.is_outgoing)
+    .map(request => `request:${request.id}`), [allDocRequests])
 
   /** Ce arde în fiecare fază, pentru panoul de faze. Clientul vede doar ce ține
    *  de el (termen depășit sau respins); „de verificat” e treaba echipei. Un
@@ -1889,6 +2038,7 @@ function ProjectDetailsContent() {
           ) : (
             // Învelișul e containerul după care tabelul își alege forma: pe
             // coloane când are loc, pe fișe când nu (vezi `project-table/cells`).
+            <SelectionProvider value={selectionEnabled ? selection : null}>
             <div className="@container py-4 md:px-6">
               {/* După import, tot proiectul e „În pregătire” (#152): spus o dată,
                   sus, nu descoperit rând cu rând. Dispare singură la prima
@@ -1931,6 +2081,9 @@ function ProjectDetailsContent() {
                       collapsed={collapsedGroups.has(phase.id)}
                       onToggle={() => toggleGroup(phase.id)}
                       columns={activityColumnsTemplate(tableColumns)}
+                      select={selectionEnabled && shownActivities.length > 0
+                        ? <GroupCheckbox keys={activityKeys(shownActivities)} label={`Selectează activitățile fazei ${phase.name}`} />
+                        : undefined}
                       meta={progressLabel(phaseProgress(phase), 'activitate', 'activități')}
                       badges={
                         <>
@@ -1994,7 +2147,15 @@ function ProjectDetailsContent() {
                       renameLoading={savingRename === phase.id}
                       onRenameSubmit={name => { void renameItem(`/api/projects/${projectId}/phases/${phase.id}`, phase.id, name) }}
                       onRenameCancel={() => setRenamingId(null)}
-                      header={activities.length > 0 ? <ColumnHeader first="Activitate" labels={tableLabels} /> : undefined}
+                      header={activities.length > 0 ? (
+                        <ColumnHeader
+                          first="Activitate"
+                          labels={tableLabels}
+                          select={selectionEnabled
+                            ? <GroupCheckbox keys={activityKeys(shownActivities)} label={`Selectează activitățile fazei ${phase.name}`} />
+                            : undefined}
+                        />
+                      ) : undefined}
                       summary={activities.length > 0 ? (
                         <GroupSummary
                           columns={tableColumns}
@@ -2012,6 +2173,7 @@ function ProjectDetailsContent() {
                           key={activity.id}
                           activity={activity}
                           columns={tableColumns}
+                          selectList={phase.id}
                           band={band}
                           status={statusOf(activity)}
                           completed={isActivityFinal(activity)}
@@ -2166,6 +2328,9 @@ function ProjectDetailsContent() {
                     icon={<FolderOpen className="h-4 w-4 shrink-0 text-ink-soft" aria-hidden="true" />}
                     collapsed={collapsedGroups.has(SENT_ID)}
                     onToggle={() => toggleGroup(SENT_ID)}
+                    select={selectionEnabled && sentRequestKeys.length > 0
+                      ? <GroupCheckbox keys={sentRequestKeys} label="Selectează toate documentele trimise clientului" />
+                      : undefined}
                     meta={isClient ? 'Fișiere trimise de consultant, de citit sau de completat.' : 'Fișiere de citit sau de completat; clientul nu trebuie să răspundă.'}
                     badges={canEdit ? <ClientVisibilityCount count={visibilitySummary.sent} /> : undefined}
                     actions={canChange ? (
@@ -2209,6 +2374,9 @@ function ProjectDetailsContent() {
                     icon={<FolderOpen className="h-4 w-4 shrink-0 text-ink-soft" aria-hidden="true" />}
                     collapsed={collapsedGroups.has(GENERAL_ID)}
                     onToggle={() => toggleGroup(GENERAL_ID)}
+                    select={selectionEnabled && generalRequestKeys.length > 0
+                      ? <GroupCheckbox keys={generalRequestKeys} label="Selectează toate cererile generale" />
+                      : undefined}
                     meta="Cereri de documente care nu țin de o anumită fază."
                     badges={<>
                       {canEdit && <ClientVisibilityCount count={visibilitySummary.general} />}
@@ -2259,8 +2427,23 @@ function ProjectDetailsContent() {
                   </TableGroup>
                 )}
               </div>
+              {selectionEnabled && selection.count > 0 && (
+                <BulkBar
+                  count={selection.count}
+                  busy={bulkBusy}
+                  members={projectMembers}
+                  childRequestsWithoutDeadline={childRequestsWithoutDeadline}
+                  onSetDeadline={bulkSetDeadline}
+                  onShiftDeadline={bulkShiftDeadline}
+                  onAssign={bulkAssign}
+                  onClear={selection.clear}
+                />
+              )}
             </div>
+            </SelectionProvider>
           )}
+          {/* Anunțul selecției stă mereu în pagină: o regiune nou montată nu se citește. */}
+          {canChange && <SelectionAnnouncer count={selection.count} />}
         </main>
       </div>
 
