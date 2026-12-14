@@ -14,6 +14,9 @@ import { canCreateProjects } from '@/lib/project-permissions'
 import { bandFor, bandVar } from '@/lib/signage'
 import { profileDisplayName } from '@/lib/profile-display'
 import { omittedAssignmentsMessage } from '@/lib/duplication-summary'
+import { DateField } from '@/components/ui/DatePicker'
+import { bulkDayLabel } from '@/lib/bulk-messages'
+import { ANCHOR_LABEL, isDeadlineAnchor, templateDeadline, todayInRomania, type DeadlineAnchor, type TemplateDeadline } from '@/lib/template-deadlines'
 
 interface ClientProfile {
   id: string
@@ -28,6 +31,8 @@ interface TemplateActivity {
   name: string
   order_index: number
   default_consultant_id?: string | null
+  deadline_offset_days?: number | null
+  document_requirements?: { id: string; is_outgoing?: boolean | null; deadline_offset_days?: number | null }[]
 }
 
 interface TemplateData {
@@ -36,6 +41,7 @@ interface TemplateData {
   description: string | null
   status?: string
   is_active?: boolean
+  deadline_anchor?: string | null
   phases: {
     id: string
     name: string
@@ -183,6 +189,13 @@ export default function NewProjectPage() {
   // Alegeri explicite per activitate din șablon; '' înseamnă „fără consultant”.
   // O activitate care lipsește de aici păstrează consultantul implicit din șablon.
   const [activityConsultants, setActivityConsultants] = useState<Record<string, string>>({})
+  // Decizia 14 din #152: un consultant pentru activitățile rămase fără. Nu
+  // schimbă nicio alegere făcută și nici consultantul activ propus de șablon.
+  const [fallbackConsultant, setFallbackConsultant] = useState('')
+  // Termenele relative din șablon (#152): data de început sau data-limită,
+  // după ancora șablonului. Goală = proiectul pornește fără termene, ca azi.
+  const [deadlineReference, setDeadlineReference] = useState('')
+  const [weekendToFriday, setWeekendToFriday] = useState(true)
   const [loadingData, setLoadingData] = useState(true)
 
   const [submitting, setSubmitting] = useState(false)
@@ -243,10 +256,41 @@ export default function NewProjectPage() {
   const selectedTemplate = templates.find(t => t.id === templateId) ?? null
   const selectedClient = clients.find(c => c.id === clientId) ?? null
 
+  const inactiveConsultant = (id: string) =>
+    consultantProfiles.some(consultant => consultant.id === id && consultant.is_active === false)
+
+  /** Consultantul propus de șablon, cât timp e activ. */
+  const presetFor = (activity: TemplateActivity) => {
+    const preset = activity.default_consultant_id ?? ''
+    return preset && !inactiveConsultant(preset) ? preset : ''
+  }
+
   const consultantFor = (activity: TemplateActivity) => {
     if (activity.id in activityConsultants) return activityConsultants[activity.id]
+    if (fallbackConsultant && !presetFor(activity)) return fallbackConsultant
     return activity.default_consultant_id ?? ''
   }
+
+  const templateActivities = selectedTemplate?.phases.flatMap(phase => phase.activities ?? []) ?? []
+  // Golurile pe care le-ar umple „Responsabil pentru activitățile fără consultant”.
+  const gapCount = templateActivities.filter(activity => !(activity.id in activityConsultants) && !presetFor(activity)).length
+
+  const anchor: DeadlineAnchor = isDeadlineAnchor(selectedTemplate?.deadline_anchor) ? selectedTemplate.deadline_anchor : 'start'
+  const relativeItems = templateActivities.flatMap(activity => [
+    activity,
+    ...(activity.document_requirements ?? []).filter(doc => !doc.is_outgoing),
+  ]).filter(item => typeof item.deadline_offset_days === 'number')
+  const hasRelativeDeadlines = relativeItems.length > 0
+  const today = todayInRomania()
+  const deadlineOf = (item: { deadline_offset_days?: number | null }): TemplateDeadline => templateDeadline({
+    reference: deadlineReference || null,
+    offset: item.deadline_offset_days,
+    today,
+    weekend: weekendToFriday ? 'friday' : 'keep',
+  })
+  const deadlineResults = deadlineReference ? relativeItems.map(deadlineOf) : []
+  const deadlinesSet = deadlineResults.filter(result => result.day).length
+  const deadlinesPast = deadlineResults.filter(result => result.skipped).length
 
   const invalidAssignmentMessage = (activityId: string) => {
     const invalid = invalidAssignments.find(item => item.activity_id === activityId)
@@ -272,6 +316,26 @@ export default function NewProjectPage() {
     setActivityConsultants({})
   }
 
+  /** Termenul calculat, sub numele activității: previzualizarea din #152. */
+  const activityDeadlineNote = (activity: TemplateActivity) => {
+    if (!deadlineReference || typeof activity.deadline_offset_days !== 'number') return null
+    const result = deadlineOf(activity)
+    if (result.day) return <span className="mt-0.5 block text-xs text-ink-soft">Termen: {bulkDayLabel(result.day)}</span>
+    if (result.skipped) {
+      return (
+        <span className="mt-0.5 block text-xs text-[var(--sg-warn)]">
+          Termenul ar cădea în trecut ({bulkDayLabel(result.wouldBe)}); rămâne gol.
+        </span>
+      )
+    }
+    return null
+  }
+
+  const deadlineToast = (skipped: number) =>
+    skipped === 1
+      ? 'Un termen din șablon ar fi căzut în trecut și a rămas gol.'
+      : `${skipped} termene din șablon ar fi căzut în trecut și au rămas goale.`
+
   const importIntoProject = async (projectId: string) => {
     if (!selectedTemplate) return
     setSubmitting(true)
@@ -281,10 +345,24 @@ export default function NewProjectPage() {
       const assignments = Object.fromEntries(
         Object.entries(activityConsultants).map(([activityId, consultantId]) => [activityId, consultantId || null])
       )
+      // Golurile umplute de „Responsabil pentru activitățile fără consultant”
+      // pleacă drept alegeri explicite: serverul nu știe de acest câmp.
+      if (fallbackConsultant) {
+        for (const activity of templateActivities) {
+          if (!(activity.id in activityConsultants) && !presetFor(activity)) assignments[activity.id] = fallbackConsultant
+        }
+      }
       const importRes = await apiFetch('/api/projects/' + projectId + '/import-template', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ template_id: selectedTemplate.id, assignments }),
+        body: JSON.stringify({
+          template_id: selectedTemplate.id,
+          assignments,
+          ...(hasRelativeDeadlines && deadlineReference ? {
+            deadline_reference: deadlineReference,
+            deadline_weekend: weekendToFriday ? 'friday' : 'keep',
+          } : {}),
+        }),
       })
       const body = await importRes.json().catch(() => null)
       if (importRes.status === 409 && body?.code === 'INACTIVE_ASSIGNMENT') {
@@ -298,6 +376,7 @@ export default function NewProjectPage() {
             inactiveIds.has(consultant.id) ? { ...consultant, is_active: false } : consultant
           ))
           setConsultants(previous => previous.filter(consultant => !inactiveIds.has(consultant.id)))
+          if (inactiveIds.has(fallbackConsultant)) setFallbackConsultant('')
         }
         let consultantsRefreshFailed = false
         try {
@@ -327,6 +406,8 @@ export default function NewProjectPage() {
       }
       const omittedAssignments = Array.isArray(body?.assignments_omitted) ? body.assignments_omitted.length : 0
       if (omittedAssignments > 0) showToast(omittedAssignmentsMessage(omittedAssignments), 'warning')
+      const skippedDeadlines = Array.isArray(body?.deadlines_skipped) ? body.deadlines_skipped.length : 0
+      if (skippedDeadlines > 0) showToast(deadlineToast(skippedDeadlines), 'warning')
       router.push('/projects/' + projectId)
     } catch {
       setImportError('Dosarul a fost creat, dar șablonul nu s-a importat. Poți reîncerca importul sau poți deschide dosarul.')
@@ -558,12 +639,79 @@ export default function NewProjectPage() {
                 </ul>
               </fieldset>
 
+              {selectedTemplate && hasRelativeDeadlines && (
+                <div className="mt-6" data-testid="termene-sablon">
+                  <h3 className="text-sm font-semibold text-ink">Termenele din șablon</h3>
+                  <p className="mt-1 max-w-[62ch] text-xs leading-5 text-ink-soft">
+                    {anchor === 'start'
+                      ? 'Șablonul socotește termenele de la începutul proiectului.'
+                      : 'Șablonul socotește termenele înapoi de la data-limită, de exemplu depunerea.'}
+                    {' '}Fără dată, proiectul pornește fără termene, ca până acum.
+                  </p>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:items-end">
+                    <div>
+                      <label htmlFor="data-referinta" className="mb-1 block text-sm font-semibold text-ink">
+                        {ANCHOR_LABEL[anchor]} <span className="font-normal text-ink-soft">(opțional)</span>
+                      </label>
+                      <DateField
+                        id="data-referinta"
+                        value={deadlineReference}
+                        onChange={setDeadlineReference}
+                        label={ANCHOR_LABEL[anchor]}
+                        placeholder="Fără dată"
+                      />
+                    </div>
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-ink">
+                      <input
+                        type="checkbox"
+                        checked={weekendToFriday}
+                        onChange={e => setWeekendToFriday(e.target.checked)}
+                        className="h-4 w-4 shrink-0 accent-[var(--sg-accent)]"
+                      />
+                      Termenele din weekend trec pe vinerea dinainte
+                    </label>
+                  </div>
+                  {deadlineReference && (
+                    <p
+                      data-testid="termene-previzualizare"
+                      className={`mt-2 text-xs leading-5 ${deadlinesPast > 0 ? 'font-semibold text-[var(--sg-warn)]' : 'text-ink-soft'}`}
+                    >
+                      {deadlinesSet > 0 ? `Se pun ${plural(deadlinesSet, 'termen', 'termene')} (activități și cereri).` : 'Nu se pune niciun termen.'}
+                      {deadlinesPast > 0 && ` ${deadlinesPast === 1 ? 'Unul ar cădea în trecut și rămâne gol' : `${deadlinesPast} ar cădea în trecut și rămân goale`}; le poți pune din proiect.`}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {selectedTemplate && (
                 <div className="mt-6">
                   <h3 className="text-sm font-semibold text-ink">Cine lucrează fiecare activitate</h3>
                   <p className="mt-1 max-w-[62ch] text-xs leading-5 text-ink-soft">
                     Pornește de la consultantul propus în șablon. Poți schimba oricând din proiect.
                   </p>
+                  {(gapCount > 0 || fallbackConsultant) && (
+                    <div className="mt-3 max-w-md">
+                      <label htmlFor="consultant-goluri" className="mb-1 block text-sm font-semibold text-ink">
+                        Responsabil pentru activitățile fără consultant
+                      </label>
+                      <select
+                        id="consultant-goluri"
+                        value={fallbackConsultant}
+                        onChange={e => setFallbackConsultant(e.target.value)}
+                        className={`${fieldClass} ${fallbackConsultant ? '' : 'text-ink-soft'}`}
+                      >
+                        <option value="">Niciunul: rămân fără consultant</option>
+                        {consultants.map(c => (
+                          <option key={c.id} value={c.id}>{profileDisplayName(c)}</option>
+                        ))}
+                      </select>
+                      <p className="mt-1 text-xs leading-5 text-ink-soft">
+                        {fallbackConsultant
+                          ? `Completează ${plural(gapCount, 'activitate fără consultant', 'activități fără consultant')}. Alegerile de mai jos rămân cum sunt.`
+                          : `${plural(gapCount, 'activitate nu are', 'activități nu au')} consultant. Alegerile de mai jos rămân cum sunt.`}
+                      </p>
+                    </div>
+                  )}
                   {selectedTemplate.phases.length === 0 ? (
                     <p className="mt-3 text-sm text-ink-soft">Șablonul nu are faze.</p>
                   ) : (
@@ -582,7 +730,10 @@ export default function NewProjectPage() {
                                 const selectId = `consultant-${activity.id}`
                                 return (
                                   <li key={activity.id} className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4">
-                                    <label htmlFor={selectId} className="min-w-0 flex-1 text-sm text-ink">{activity.name}</label>
+                                    <div className="min-w-0 flex-1">
+                                      <label htmlFor={selectId} className="block text-sm text-ink">{activity.name}</label>
+                                      {activityDeadlineNote(activity)}
+                                    </div>
                                     <select
                                       id={selectId}
                                       value={consultantFor(activity)}

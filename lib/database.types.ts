@@ -105,6 +105,8 @@ export interface ProjectTemplate {
   is_default: boolean;
   is_active: boolean;
   status: TemplateStatus;
+  /** De la ce dată se socotesc termenele relative (#152). */
+  deadline_anchor: 'start' | 'end';
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -177,6 +179,8 @@ export interface TemplateActivity {
   description: string | null;
   order_index: number;
   estimated_days: number | null;
+  /** Zile față de ancora șablonului, cu semn (#152). */
+  deadline_offset_days: number | null;
   is_active: boolean;
   created_at: string;
   // Relații
@@ -212,6 +216,8 @@ export interface TemplateDocumentRequirement {
   attachment_original_name: string | null;
   attachment_missing_at: string | null;
   attachment_missing_checked_at: string | null;
+  /** Zile față de ancora șablonului, cu semn (#152). */
+  deadline_offset_days: number | null;
   created_at: string;
 }
 

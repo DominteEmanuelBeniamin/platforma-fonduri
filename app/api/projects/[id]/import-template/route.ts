@@ -8,6 +8,7 @@ import { sendActivityAssignedEmails } from '@/app/api/_utils/activity-assignment
 import { createStoragePathChecker, loadTemplateTree } from '@/app/api/_utils/template-tree'
 import { buildAssignmentEmailIdempotencyKey, isUuid } from '@/lib/notification-utils'
 import { mapWithConcurrency } from '@/lib/template-tree'
+import { isDay, templateDeadline, todayInRomania, type WeekendRule } from '@/lib/template-deadlines'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -88,6 +89,16 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     if (!assignments) {
       return NextResponse.json({ error: 'assignments trebuie să fie { id activitate din șablon: id consultant sau null }' }, { status: 400 })
     }
+    // Termenele relative (#152): fără dată de referință, importul merge ca
+    // înainte și nu pune niciun termen.
+    const deadlineReference = body.deadline_reference ?? null
+    if (deadlineReference !== null && !isDay(deadlineReference)) {
+      return NextResponse.json({ error: 'Data de referință trebuie să fie o zi, în forma AAAA-LL-ZZ.' }, { status: 400 })
+    }
+    const deadlineWeekend: WeekendRule = body.deadline_weekend === 'keep' ? 'keep' : 'friday'
+    if (body.deadline_weekend !== undefined && body.deadline_weekend !== 'keep' && body.deadline_weekend !== 'friday') {
+      return NextResponse.json({ error: 'deadline_weekend poate fi doar friday sau keep.' }, { status: 400 })
+    }
 
     // Cele trei verificări nu depind una de alta: pleacă împreună, iar
     // răspunsurile se judecă în aceeași ordine ca înainte.
@@ -108,7 +119,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         .limit(1),
       supabaseAdmin
         .from('project_templates')
-        .select('id, name, status, is_active')
+        .select('id, name, status, is_active, deadline_anchor')
         .eq('id', template_id)
         .single(),
     ])
@@ -211,6 +222,17 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const assignmentContextById = new Map<string, { id: string; consultantId: string; name: string; phaseName: string; explicit: boolean }>()
     let assignedActivities: Array<{ id: string; consultantId: string; name: string; phaseName: string; updatedAt: string }> = []
     let omittedAssignments: Array<{ activity_id: string; consultant_id: string; template_activity_id: string }> = []
+    // Termenele care ar fi ieșit în trecut rămân goale și se raportează.
+    const today = todayInRomania()
+    const deadlinesSkipped: Array<{ kind: 'activity' | 'request'; template_id: string; name: string; would_be: string }> = []
+    let deadlinesSet = 0
+    const deadlineFor = (kind: 'activity' | 'request', node: any): string | null => {
+      const result = templateDeadline({ reference: deadlineReference, offset: node.deadline_offset_days, today, weekend: deadlineWeekend })
+      if (result.skipped) deadlinesSkipped.push({ kind, template_id: node.id, name: node.name, would_be: result.wouldBe })
+      if (result.day) deadlinesSet++
+      return result.day
+    }
+    const activityDeadlineById = new Map<string, string | null>()
 
     templatePhases.forEach((tPhase, phaseIndex) => {
       const phaseId = crypto.randomUUID()
@@ -231,12 +253,15 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
       for (const tActivity of tPhase.activities) {
         const activityId = crypto.randomUUID()
+        const activityDeadline = deadlineFor('activity', tActivity)
+        activityDeadlineById.set(activityId, activityDeadline)
         activityRows.push({
           id: activityId,
           phase_id: phaseId,
           name: tActivity.name,
           description: tActivity.description,
           order_index: tActivity.order_index,
+          ...(activityDeadline ? { deadline_at: activityDeadline } : {}),
           status: 'pending',
           visibility: 'draft',
           source_template_activity_id: tActivity.id,
@@ -318,12 +343,15 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           }
 
           const documentId = crypto.randomUUID()
+          // Documentele trimise clientului nu au termen.
+          const docDeadline = isOutgoing ? null : deadlineFor('request', tDoc)
           docRows.push({
             id: documentId,
             project_id: projectId,
             activity_id: activityId,
             name: tDoc.name,
             description: tDoc.description,
+            ...(docDeadline ? { deadline_at: docDeadline } : {}),
             is_mandatory: isOutgoing ? false : tDoc.is_mandatory,
             requirement_type: isOutgoing ? 'optional' : tDoc.requirement_type,
             is_outgoing: isOutgoing,
@@ -498,6 +526,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           assignments: assignedActivities.map(activity => ({ activity: activity.name, consultant: memberLabel(activity.consultantId) })),
           assignments_omitted: omittedAssignments.map(item => ({ template_activity_id: item.template_activity_id, consultant_id: item.consultant_id })),
           members_added: addedMembers.map(member => memberLabel(member.consultant_id)),
+          ...(deadlineReference ? {
+            deadline_reference: deadlineReference,
+            deadline_anchor: template.deadline_anchor ?? 'start',
+            deadline_weekend: deadlineWeekend,
+            deadlines_set: deadlinesSet,
+            deadlines_skipped: deadlinesSkipped.length,
+          } : {}),
         },
         description: `Import template "${template.name}" in proiectul ${project.title} (${templatePhases.length} faze)`,
         request: req,
@@ -536,7 +571,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         phaseName: activity.phaseName,
         projectId,
         projectTitle: project.title,
-        deadlineAt: null,
+        deadlineAt: activityDeadlineById.get(activity.id) ?? null,
         idempotencyKey: buildAssignmentEmailIdempotencyKey({
           projectId,
           entityType: 'activity',
@@ -560,6 +595,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         consultant_id: item.consultant_id,
       })),
       warnings: importWarnings,
+      deadlines_set: deadlinesSet,
+      deadlines_skipped: deadlinesSkipped,
     })
   } catch (error: any) {
     console.error('POST /api/projects/[id]/import-template error:', error)

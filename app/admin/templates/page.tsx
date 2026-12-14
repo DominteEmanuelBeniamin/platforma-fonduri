@@ -41,6 +41,7 @@ import { bandFor, bandVar } from '@/lib/signage'
 import { FoundIn, Highlight } from '@/components/ui/Highlight'
 import { rangesOf, searchItems, type SearchField } from '@/lib/search'
 import { programLabel } from '@/lib/search-fields'
+import { isDeadlineAnchor, offsetForAnchor, type DeadlineAnchor } from '@/lib/template-deadlines'
 
 interface ProjectStatus {
   id: string
@@ -55,6 +56,8 @@ interface Template {
   description: string | null
   status: 'draft' | 'published'
   is_active?: boolean | null
+  /** De la ce dată se socotesc termenele relative (#152). */
+  deadline_anchor?: DeadlineAnchor | null
   /** Setat când conținutul unui șablon publicat s-a schimbat după ultima aplicare în proiecte. */
   unpropagated_changes_at?: string | null
   measure?: { name?: string | null; program?: { name?: string | null } | null } | null
@@ -309,6 +312,7 @@ function AdminTemplatesContent() {
 
   const [templateName, setTemplateName] = useState('')
   const [templateDescription, setTemplateDescription] = useState('')
+  const [deadlineAnchor, setDeadlineAnchor] = useState<DeadlineAnchor>('start')
   const [phases, setPhases] = useState<TemplatePhase[]>([])
   // Ultima listă de faze, pentru textele confirmărilor din funcțiile stabile.
   const phasesRef = useRef(phases)
@@ -319,7 +323,7 @@ function AdminTemplatesContent() {
   const savingRef = useRef(false)
   // Formularul de la deschidere (sau de la ultima salvare): „Anulează” întreabă
   // doar dacă s-a schimbat ceva de atunci (D12).
-  const formSnapshotRef = useRef<TemplateFormState>({ name: '', description: '', phases: [] })
+  const formSnapshotRef = useRef<TemplateFormState>({ name: '', description: '', deadline_anchor: 'start', phases: [] })
   // Adminul rămâne în editor până închide propagarea; abia apoi iese în listă.
   const exitAfterPropagationRef = useRef(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -450,6 +454,24 @@ function AdminTemplatesContent() {
     })
   }, [])
 
+  // Schimbarea ancorei păstrează numerele din câmpuri și le întoarce semnul:
+  // „la 10 zile după început” devine „cu 10 zile înainte de data-limită”.
+  const changeDeadlineAnchor = (next: DeadlineAnchor) => {
+    if (next === deadlineAnchor) return
+    setDeadlineAnchor(next)
+    setPhases(prev => prev.map(phase => ({
+      ...phase,
+      activities: phase.activities.map(activity => ({
+        ...activity,
+        deadline_offset_days: offsetForAnchor(activity.deadline_offset_days, next),
+        document_requirements: activity.document_requirements.map(doc => ({
+          ...doc,
+          deadline_offset_days: offsetForAnchor(doc.deadline_offset_days, next),
+        })),
+      })),
+    })))
+  }
+
   const saveDocDialog = (values: DocDialogValues) => {
     if (!docDialog) return
     const { phaseId, activityId, doc } = docDialog
@@ -458,6 +480,7 @@ function AdminTemplatesContent() {
       name: values.name,
       description: values.description,
       is_outgoing: values.is_outgoing,
+      deadline_offset_days: values.is_outgoing ? null : values.deadline_offset_days,
       requirement_type: values.requirement_type,
       templateFiles: values.templateFiles,
       templateAttachments: values.templateAttachments,
@@ -617,6 +640,7 @@ function AdminTemplatesContent() {
       addDoc: (phaseId, activityId) => setDocDialog({ phaseId, activityId, doc: null }),
       editDoc: (phaseId, activityId, doc) => setDocDialog({ phaseId, activityId, doc }),
       setConsultant: (phaseId, activityId, consultantId) => patchActivity(phaseId, activityId, a => ({ ...a, default_consultant_id: consultantId })),
+      setActivityOffset: (phaseId, activityId, offset) => patchActivity(phaseId, activityId, a => ({ ...a, deadline_offset_days: offset })),
       attachFiles: (phaseId, activityId, docId, files) => {
         patchDocs(phaseId, activityId, docs => docs.map(d => d.id === docId
           ? {
@@ -743,7 +767,8 @@ function AdminTemplatesContent() {
   }
 
   const openCreateForm = useCallback(() => {
-    formSnapshotRef.current = { name: '', description: '', phases: [] }
+    formSnapshotRef.current = { name: '', description: '', deadline_anchor: 'start', phases: [] }
+    setDeadlineAnchor('start')
     setFormError(null)
     setValidationErrors(new Set())
     setShowForm(true)
@@ -754,6 +779,7 @@ function AdminTemplatesContent() {
     setNameError(null)
     setTemplateName('')
     setTemplateDescription('')
+    setDeadlineAnchor('start')
     setPhases([])
     setEditingTemplate(null)
     setFormError(null)
@@ -765,7 +791,7 @@ function AdminTemplatesContent() {
   // propagarea ar apărea peste listă (S-29). Cu modificări nesalvate, întreabă.
   const requestCancel = async () => {
     if (savingRef.current) return
-    const current = { name: templateName, description: templateDescription, phases }
+    const current = { name: templateName, description: templateDescription, deadline_anchor: deadlineAnchor, phases }
     if (templateFormDirty(formSnapshotRef.current, current) && !(await confirm({
       title: 'Renunți la modificări?',
       description: 'Ce ai schimbat de la ultima salvare se pierde.',
@@ -955,6 +981,7 @@ function AdminTemplatesContent() {
       const tree = {
         name: templateName.trim(),
         description: templateDescription.trim() || null,
+        deadline_anchor: deadlineAnchor,
         phases: phases.map(phase => ({
           id: phase.id,
           name: phase.name,
@@ -965,6 +992,7 @@ function AdminTemplatesContent() {
             id: activity.id,
             name: activity.name,
             default_consultant_id: activity.default_consultant_id || null,
+            deadline_offset_days: activity.deadline_offset_days ?? null,
             duplication: activity.duplication,
             source_local_id: activity.sourceLocalId,
             document_requirements: activity.document_requirements.map(doc => ({
@@ -973,6 +1001,7 @@ function AdminTemplatesContent() {
               description: doc.description || null,
               is_outgoing: doc.is_outgoing,
               requirement_type: doc.is_outgoing ? 'optional' : doc.requirement_type,
+              deadline_offset_days: doc.is_outgoing ? null : doc.deadline_offset_days ?? null,
               attachments: [
                 ...(doc.templateFileRemoved ? [] : doc.templateAttachments ?? []),
                 ...(doc.templateFiles ?? []).map(file => uploaded.get(file)),
@@ -1018,7 +1047,7 @@ function AdminTemplatesContent() {
           // închide odată cu el (aplicat sau „Mai târziu”).
           if (await openTemplatePropagation(saved.id)) {
             exitAfterPropagationRef.current = true
-            formSnapshotRef.current = { name: templateName, description: templateDescription, phases }
+            formSnapshotRef.current = { name: templateName, description: templateDescription, deadline_anchor: deadlineAnchor, phases }
             return
           }
         } else {
@@ -1170,6 +1199,8 @@ function AdminTemplatesContent() {
     setEditingTemplate(template)
     setTemplateName(template.name)
     setTemplateDescription(template.description || '')
+    const anchor: DeadlineAnchor = isDeadlineAnchor(template.deadline_anchor) ? template.deadline_anchor : 'start'
+    setDeadlineAnchor(anchor)
     setFormError(null)
     setValidationErrors(new Set())
     const editablePhases: TemplatePhase[] = template.phases?.map(p => ({
@@ -1184,12 +1215,14 @@ function AdminTemplatesContent() {
         name: a.name,
         expanded: false,
         default_consultant_id: a.default_consultant_id || '',
+        deadline_offset_days: typeof a.deadline_offset_days === 'number' ? a.deadline_offset_days : null,
         document_requirements: a.document_requirements?.map((d: any) => ({
           id: d.id,
           name: d.name,
           description: d.description || '',
           is_outgoing: d.is_outgoing === true,
           requirement_type: normalizeRequirementType(d.requirement_type, d.is_mandatory),
+          deadline_offset_days: typeof d.deadline_offset_days === 'number' ? d.deadline_offset_days : null,
           templateFiles: [],
           templateAttachments: d.attachments?.length
             ? d.attachments
@@ -1208,7 +1241,7 @@ function AdminTemplatesContent() {
       })) || []
     })) || []
     setPhases(editablePhases)
-    formSnapshotRef.current = { name: template.name, description: template.description || '', phases: editablePhases }
+    formSnapshotRef.current = { name: template.name, description: template.description || '', deadline_anchor: anchor, phases: editablePhases }
     setShowForm(true)
   }, [canManageTemplates])
 
@@ -1498,6 +1531,23 @@ function AdminTemplatesContent() {
                     className={hasValidationError('template:name') ? inputErrorClass : inputClass}
                   />
                 </Camp>
+                {/* Ancora termenelor relative (#152): una pe șablon. */}
+                <Camp
+                  label="Termenele se socotesc de la"
+                  hint={deadlineAnchor === 'start'
+                    ? 'La crearea proiectului se poate da data de început; termenele cad la N zile după ea.'
+                    : 'La crearea proiectului se poate da data-limită; termenele cad cu N zile înaintea ei.'}
+                >
+                  <select
+                    value={deadlineAnchor}
+                    onChange={e => changeDeadlineAnchor(e.target.value as DeadlineAnchor)}
+                    className={inputClass}
+                    data-testid="ancora-termene"
+                  >
+                    <option value="start">Începutul proiectului</option>
+                    <option value="end">Data-limită (de exemplu, depunerea)</option>
+                  </select>
+                </Camp>
                 {/* Pe toată lățimea, crește cu textul până la 8 rânduri (S-25). */}
                 <div className="md:col-span-2">
                   <Camp label="Descriere">
@@ -1531,6 +1581,7 @@ function AdminTemplatesContent() {
               ) : (
                 <PhaseList
                   phases={phases}
+                  anchor={deadlineAnchor}
                   consultants={consultants}
                   errors={validationErrors}
                   dragId={dragId}
@@ -1830,6 +1881,7 @@ function AdminTemplatesContent() {
         <DocDialog
           key={docDialog.doc?.id ?? 'nou'}
           editing={docDialog.doc}
+          anchor={deadlineAnchor}
           onSave={saveDocDialog}
           onClose={() => setDocDialog(null)}
         />
