@@ -90,3 +90,34 @@ export function clientVisibilitySummary(phases: PhaseLike[], requests: RequestLi
 export function visibilityCountLabel(count: VisibilityCount) {
   return `${count.visible} din ${count.total}`
 }
+
+export type NotVisibleFilter = { phases: Set<string>; activities: Set<string>; requests: Set<string> }
+
+/**
+ * Filtrul „Doar ce nu vede clientul” (#152): ce se scoate din tabel. Rămâne
+ * tot ce clientul nu vede încă (în pregătire sau ascuns de un părinte), plus
+ * părinții care au dedesubt ceva ascuns: o activitate vizibilă cu o cerere în
+ * pregătire rămâne, ca cererea să aibă unde sta. Cererile închise ies: nu mai
+ * așteaptă nimic de la nimeni.
+ */
+export function notVisibleFilter(phases: PhaseLike[], requests: RequestLike[]): NotVisibleFilter {
+  const hideRequests = new Set<string>()
+  const activitiesWithHidden = new Set<string>()
+  for (const request of requests) {
+    if (request.deleted_at) continue
+    if (request.status === 'closed' || isClientVisibleDocument(request)) { hideRequests.add(request.id); continue }
+    const activityId = (request.activity as { id?: string } | null | undefined)?.id ?? request.activity_id
+    if (activityId && !request.is_outgoing) activitiesWithHidden.add(activityId)
+  }
+  const hideActivities = new Set<string>()
+  const hidePhases = new Set<string>()
+  for (const phase of phases) {
+    let somethingHidden = !isClientVisiblePhase(phase)
+    for (const activity of phase.activities ?? []) {
+      if (isClientVisibleActivity({ ...activity, phase }) && !activitiesWithHidden.has(activity.id)) hideActivities.add(activity.id)
+      else somethingHidden = true
+    }
+    if (!somethingHidden) hidePhases.add(phase.id)
+  }
+  return { phases: hidePhases, activities: hideActivities, requests: hideRequests }
+}

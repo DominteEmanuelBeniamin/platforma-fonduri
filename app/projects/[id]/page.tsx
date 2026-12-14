@@ -32,6 +32,7 @@ import {
   Upload,
   PanelLeftOpen,
   CircleDashed,
+  Eye,
 } from 'lucide-react'
 
 import {
@@ -65,12 +66,13 @@ import ProjectDocumentsView from '@/components/ProjectDocumentsView'
 import TableGroup, { ColumnHeader, GroupSummary, activityColumnsTemplate, type SummarySegment } from '@/components/project-table/TableGroup'
 import ActivityRow from '@/components/project-table/ActivityRow'
 import BulkBar, { SelectionAnnouncer } from '@/components/project-table/BulkBar'
+import PublishDialog, { type PublishPreview } from '@/components/project-table/PublishDialog'
 import { GroupCheckbox, SelectionProvider } from '@/components/project-table/selection'
 import { useTableSelection } from '@/hooks/useTableSelection'
 import { bulkDayLabel, bulkResultMessage, restoreValues } from '@/lib/bulk-messages'
 import { countLabel } from '@/lib/count-label'
 import { toDayString } from '@/components/ui/DatePicker'
-import type { BulkAction, BulkResult, RestoreValue } from '@/lib/project-bulk-plan'
+import type { BulkAction, BulkItemRef, BulkResult, RestoreValue } from '@/lib/project-bulk-plan'
 import { AssigneePicker } from '@/components/project-table/AssigneePicker'
 import { formatShortDate } from '@/components/project-table/cells'
 import { activityStatus, deadlineRange, requestTone, startOfToday } from '@/lib/activity-status'
@@ -81,7 +83,7 @@ import CalendarSurface from '@/components/calendar/CalendarSurface'
 import { buildSearchIndex, type SearchResult } from '@/lib/projectSearch'
 import { buildProjectChatHref } from '@/lib/project-chat-links'
 import { clientHiddenReason, isClientVisibleActivity, isClientVisibleDocument, isClientVisiblePhase } from '@/lib/client-visibility'
-import { clientVisibilitySummary } from '@/lib/client-visibility-summary'
+import { clientVisibilitySummary, notVisibleFilter } from '@/lib/client-visibility-summary'
 import { ClientVisibilityCount } from '@/components/project-table/ClientVisibilityCount'
 import { publishBlockers } from '@/lib/publish-rules'
 import { serverMessage, transitionFailureVariant } from '@/lib/api-error'
@@ -1091,7 +1093,19 @@ function ProjectDetailsContent() {
   )
   /** Comutatorul apare dacă există ceva finalizat, nu după preferința salvată. */
   const showFinalToggle = useMemo(() => hasFinalItems(phases, allDocRequests), [phases, allDocRequests])
-  const visiblePhases = useMemo(() => phases.filter(p => !hidden.phases.has(p.id)), [phases, hidden])
+  // Filtrul „Doar ce nu vede clientul” (#152): scoate ce clientul vede deja și
+  // n-are dedesubt nimic ascuns lui. Separat de „finalizat”, ca rândurile
+  // scoase să nu fie numărate drept „finalizate ascunse”.
+  const [onlyNotVisible, setOnlyNotVisible] = useState(false)
+  const visibilityFilter = useMemo(
+    () => (onlyNotVisible ? notVisibleFilter(phases, allDocRequests) : null),
+    [onlyNotVisible, phases, allDocRequests],
+  )
+
+  const visiblePhases = useMemo(
+    () => phases.filter(p => !hidden.phases.has(p.id) && !visibilityFilter?.phases.has(p.id)),
+    [phases, hidden, visibilityFilter],
+  )
 
   // „Restrânge toate” lucrează pe grupurile vizibile, ca în monday: rămân doar
   // titlurile și sumarele, adică tot proiectul pe un ecran.
@@ -1489,14 +1503,121 @@ function ProjectDetailsContent() {
     'Nu am putut atribui. Reîncearcă.',
   )
 
+  // ─── Publicarea în bloc și „Pregătește pentru client” (#152) ───────────────
+  type PublishState = {
+    items: BulkItemRef[]
+    includeChildren: boolean
+    preview: PublishPreview | null
+    loading: boolean
+    error: string | null
+    notice: string | null
+  }
+  const [publishState, setPublishState] = useState<PublishState | null>(null)
+  const outgoingIds = useMemo(
+    () => new Set((allDocRequests as any[]).filter(request => request.is_outgoing).map(request => request.id as string)),
+    [allDocRequests],
+  )
+
+  /** Simularea: ce s-ar publica acum, fără să scrie nimic. */
+  const previewPublish = async (items: BulkItemRef[], includeChildren: boolean, notice: string | null = null) => {
+    setPublishState(current => current && { ...current, items, includeChildren, loading: true, error: null, notice })
+    try {
+      const { res, data } = await postBulk({ action: 'publish', dry_run: true, items, include_child_requests: includeChildren })
+      setPublishState(current => current && (res.ok
+        ? { ...current, preview: { results: data?.results ?? [] }, loading: false }
+        : { ...current, loading: false, error: data?.message || data?.error || 'Nu am putut verifica ce se poate publica. Reîncearcă.' }))
+    } catch {
+      setPublishState(current => current && { ...current, loading: false, error: 'Nu am putut verifica ce se poate publica. Reîncearcă.' })
+    }
+  }
+
+  const openPublish = (items: BulkItemRef[]) => {
+    if (items.length === 0) return
+    setPublishState({ items, includeChildren: true, preview: null, loading: true, error: null, notice: null })
+    void previewPublish(items, true)
+  }
+
+  /**
+   * Ce e în pregătire în fază sau în tot proiectul: activitățile și cererile
+   * (inclusiv documentele trimise). Fazele intră ca părinți, doar dacă au ce
+   * arăta: o fază goală publicată i-ar spune clientului doar un titlu.
+   */
+  const draftItems = (phaseId?: string): BulkItemRef[] => {
+    const items: BulkItemRef[] = []
+    for (const phase of phases) {
+      if (phaseId && phase.id !== phaseId) continue
+      for (const activity of phase.activities ?? []) {
+        if (activity.visibility !== 'published') items.push({ kind: 'activity', id: activity.id })
+      }
+    }
+    for (const request of allDocRequests as any[]) {
+      if (request.deleted_at || request.status === 'closed' || request.visibility === 'published') continue
+      if (phaseId && (request.activity?.phase_id ?? null) !== phaseId) continue
+      items.push({ kind: 'request', id: request.id })
+    }
+    // Publicate, dar ascunse de un părinte: publicarea lor nu schimbă nimic,
+    // dar cererea lor trage părinții în publicare.
+    for (const phase of phases) {
+      if (phaseId && phase.id !== phaseId) continue
+      if (phase.visibility === 'published') continue
+      for (const activity of phase.activities ?? []) {
+        if (activity.visibility === 'published') items.push({ kind: 'activity', id: activity.id })
+      }
+    }
+    return items
+  }
+
+  const confirmPublish = async (expect: BulkItemRef[]) => {
+    if (!publishState || bulkBusy) return
+    const { items, includeChildren } = publishState
+    setBulkBusy(true)
+    try {
+      const { res, data } = await postBulk({ action: 'publish', items, include_child_requests: includeChildren, expect })
+      if (res.status === 409 && Array.isArray(data?.results)) {
+        // Între simulare și aplicare ceva s-a schimbat: nimic publicat, iar
+        // dialogul primește simularea nouă.
+        setPublishState(current => current && {
+          ...current,
+          preview: { results: data.results },
+          notice: data?.message || 'Ceva s-a schimbat între timp, așa că n-am publicat nimic. Verifică din nou.',
+        })
+        await refreshContent()
+        return
+      }
+      if (!res.ok) {
+        setPublishState(current => current && { ...current, error: data?.message || data?.error || 'Nu am putut publica. Reîncearcă.' })
+        return
+      }
+      setPublishState(null)
+      await refreshContent()
+      const published = ((data?.results ?? []) as BulkResult[]).filter(row => row.outcome === 'changed').length
+      showToast(
+        `Am publicat ${countLabel(published, 'element', 'elemente')}. Clientul nu a fost anunțat încă.`,
+        'success',
+        { action: { label: 'Anunță clientul', onClick: () => { void handleNotifyClient() } } },
+      )
+    } catch {
+      setPublishState(current => current && { ...current, error: 'Nu am putut publica. Reîncearcă.' })
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  /** Repararea pe loc din dialog: termen sau responsabil, apoi simularea din nou. */
+  const fixThenPreview = async (ok: Promise<boolean>) => {
+    await ok
+    if (publishState) await previewPublish(publishState.items, publishState.includeChildren)
+  }
+
   /** Cheile căsuței din antetul unui grup: rândurile care trec de filtre. */
   const activityKeys = (activities: ProjectActivity[]) => activities.map(activity => `activity:${activity.id}`)
   const generalRequestKeys = useMemo(() => (allDocRequests as any[])
-    .filter(request => !request.deleted_at && !request.is_outgoing && !(request.activity?.id ?? request.activity_id) && !hidden.requests.has(request.id))
-    .map(request => `request:${request.id}`), [allDocRequests, hidden])
+    .filter(request => !request.deleted_at && !request.is_outgoing && !(request.activity?.id ?? request.activity_id) &&
+      !hidden.requests.has(request.id) && !visibilityFilter?.requests.has(request.id))
+    .map(request => `request:${request.id}`), [allDocRequests, hidden, visibilityFilter])
   const sentRequestKeys = useMemo(() => (allDocRequests as any[])
-    .filter(request => !request.deleted_at && request.is_outgoing)
-    .map(request => `request:${request.id}`), [allDocRequests])
+    .filter(request => !request.deleted_at && request.is_outgoing && !visibilityFilter?.requests.has(request.id))
+    .map(request => `request:${request.id}`), [allDocRequests, visibilityFilter])
 
   /** Ce arde în fiecare fază, pentru panoul de faze. Clientul vede doar ce ține
    *  de el (termen depășit sau respins); „de verificat” e treaba echipei. Un
@@ -1658,6 +1779,22 @@ function ProjectDetailsContent() {
                 openOnLoad={searchParams.get('team') === '1'}
                 onChange={fetchProjectMembers}
               />
+            )}
+            {/* Cât există ceva în pregătire: aceeași previzualizare, pe tot
+                proiectul, cu numărătoarea „x din y” (#152). */}
+            {canChange && visibilitySummary.project.visible < visibilitySummary.project.total && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => openPublish(draftItems())}
+                aria-label={`Pregătește pentru client — vizibil clientului: ${visibilitySummary.project.visible} din ${visibilitySummary.project.total}`}
+                data-tooltip="Vezi ce se poate publica și publică dintr-un clic"
+                data-testid="pregateste-proiect"
+              >
+                <Eye className="h-4 w-4" aria-hidden="true" />
+                <span className="hidden sm:inline">Pregătește pentru client</span>
+                <span className="tabular-nums text-ink-faint">{visibilitySummary.project.visible} din {visibilitySummary.project.total}</span>
+              </Button>
             )}
             {canChange && (
               <Button
@@ -1989,6 +2126,21 @@ function ProjectDetailsContent() {
                         )}
                       </label>
                     )}
+                    {/* Ce nu vede clientul, într-o privire (#152): doar echipa. */}
+                    {canEdit && (
+                      <label
+                        data-tooltip="Lasă doar ce clientul nu vede încă: în pregătire sau ascuns de o fază ori activitate în pregătire"
+                        className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-ink-soft pointer-fine:min-h-8"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={onlyNotVisible}
+                          onChange={event => setOnlyNotVisible(event.target.checked)}
+                          className="h-6 w-6 rounded-[1px] border-rule-strong text-[var(--sg-accent)]"
+                        />
+                        Doar ce nu vede clientul
+                      </label>
+                    )}
                     {/* Cu o fază aleasă, drumul înapoi e la vedere; „Restrânge
                         toate” n-are sens pe un singur grup. */}
                     {focusId ? (
@@ -2052,6 +2204,10 @@ function ProjectDetailsContent() {
                 >
                   <CircleDashed className="h-4 w-4 shrink-0" style={{ color: 'var(--sg-draft)' }} strokeWidth={2.25} aria-hidden="true" />
                   <p className="min-w-0 flex-1 text-sm text-ink">Nimic din acest proiect nu e vizibil clientului încă.</p>
+                  <Button size="sm" variant="secondary" onClick={() => openPublish(draftItems())}>
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                    Pregătește pentru client
+                  </Button>
                 </div>
               )}
               {phases.length === 0 && !focusId && (
@@ -2068,8 +2224,9 @@ function ProjectDetailsContent() {
                 {tablePhases.map(phase => {
                   const band = bandFor(phases.findIndex(p => p.id === phase.id))
                   const activities = phase.activities ?? []
-                  const shownActivities = activities.filter(activity => !hidden.activities.has(activity.id))
-                  const hiddenActivities = activities.filter(activity => hidden.activities.has(activity.id))
+                  const filteredOut = (activity: ProjectActivity) => !!visibilityFilter?.activities.has(activity.id)
+                  const shownActivities = activities.filter(activity => !hidden.activities.has(activity.id) && !filteredOut(activity))
+                  const hiddenActivities = activities.filter(activity => hidden.activities.has(activity.id) && !filteredOut(activity))
                   const phaseRequests = requestsByPhase.get(phase.id) ?? []
                   return (
                     <TableGroup
@@ -2122,6 +2279,12 @@ function ProjectDetailsContent() {
                               icon: <RotateCcw className="w-3 h-3" />,
                               hidden: !perms.complete_items || !isPhaseFinal(phase),
                               onSelect: () => { void handleItemCompletion('reopen', phase) },
+                            },
+                            {
+                              label: 'Pregătește pentru client',
+                              icon: <Eye className="w-3 h-3" />,
+                              hidden: draftItems(phase.id).length === 0,
+                              onSelect: () => openPublish(draftItems(phase.id)),
                             },
                             {
                               label: 'Redenumește',
@@ -2261,6 +2424,7 @@ function ProjectDetailsContent() {
                             readOnly={projectClosed}
                             prepareReopen={projectClosed && profile?.role === 'admin'}
                             hiddenRequestIds={hidden.requests}
+                            filteredRequestIds={visibilityFilter?.requests}
                             onRevealRequests={ids => reveal(...ids)}
                           />
                         </ActivityRow>
@@ -2304,7 +2468,7 @@ function ProjectDetailsContent() {
 
                 {/* Fazele finalizate ascunse își spun numărul, cu butonul care le arată. */}
                 {!focusId && <HiddenFinalRow
-                  hiddenCount={phases.length - visiblePhases.length}
+                  hiddenCount={phases.filter(p => hidden.phases.has(p.id) && !visibilityFilter?.phases.has(p.id)).length}
                   total={phases.length}
                   singular="fază"
                   plural="faze"
@@ -2320,7 +2484,7 @@ function ProjectDetailsContent() {
                     Ales din panou, arată doar documentele; „Cereri generale”
                     arată doar cererile (S-20). Un link spre un document trimis
                     duce aici (`isSentDocument`). */}
-                {showSentGroup && (!focusId || focusId === SENT_ID) && (
+                {showSentGroup && (!focusId || focusId === SENT_ID) && !(visibilityFilter && sentRequestKeys.length === 0) && (
                   <TableGroup
                     id={SENT_ID}
                     title={sentTitle}
@@ -2360,13 +2524,14 @@ function ProjectDetailsContent() {
                       clientName={project?.profiles?.full_name ?? null}
                       projectTitle={project?.title}
                       readOnly={projectClosed}
+                      filteredRequestIds={visibilityFilter?.requests}
                     />
                   </TableGroup>
                 )}
 
                 {/* Cererile generale, fără fază și fără activitate: grupul de la
                     coadă, cu muchie neutră — nu e o aripă a proiectului. */}
-                {showGeneralGroup && (!focusId || focusId === GENERAL_ID) && (
+                {showGeneralGroup && (!focusId || focusId === GENERAL_ID) && !(visibilityFilter && generalRequestKeys.length === 0) && (
                   <TableGroup
                     id={GENERAL_ID}
                     title="Cereri generale"
@@ -2421,6 +2586,7 @@ function ProjectDetailsContent() {
                         readOnly={projectClosed}
                         prepareReopen={projectClosed && profile?.role === 'admin'}
                         hiddenRequestIds={hidden.requests}
+                        filteredRequestIds={visibilityFilter?.requests}
                         onRevealRequests={ids => reveal(...ids)}
                       />
                     </div>
@@ -2436,6 +2602,7 @@ function ProjectDetailsContent() {
                   onSetDeadline={bulkSetDeadline}
                   onShiftDeadline={bulkShiftDeadline}
                   onAssign={bulkAssign}
+                  onPublish={() => openPublish(selection.refs)}
                   onClear={selection.clear}
                 />
               )}
@@ -2468,6 +2635,33 @@ function ProjectDetailsContent() {
         index={searchIndex}
         onSelect={handleSearchSelect}
       />
+
+      {/* Previzualizarea publicării: din bară, din meniul fazei, din banda de sus
+          și din butonul de lângă „Anunță clientul” (#152). */}
+      {publishState && (
+        <PublishDialog
+          open
+          onClose={() => setPublishState(null)}
+          preview={publishState.preview}
+          loading={publishState.loading}
+          error={publishState.error}
+          notice={publishState.notice}
+          busy={bulkBusy}
+          members={projectMembers}
+          outgoingIds={outgoingIds}
+          showIncludeChildren={publishState.items.some(item => item.kind === 'activity')}
+          includeChildren={publishState.includeChildren}
+          onIncludeChildrenChange={value => { void previewPublish(publishState.items, value) }}
+          onPublish={expect => { void confirmPublish(expect) }}
+          onFixDeadline={(items, day) => fixThenPreview(applyBulk({ action: 'set_deadline', deadline_at: day }, { day }, 'Nu am putut pune termenul. Reîncearcă.', items))}
+          onFixAssign={(items, assignee) => fixThenPreview(applyBulk(
+            { action: 'assign', assigned_to: assignee },
+            { assigneeName: profileDisplayName(projectMembers.find(member => member.id === assignee)) },
+            'Nu am putut atribui. Reîncearcă.',
+            items,
+          ))}
+        />
+      )}
 
       {selectedDocumentRequest && (
         <DocumentModal

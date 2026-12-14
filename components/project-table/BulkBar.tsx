@@ -334,7 +334,18 @@ function DeadlinePanel({
   )
 }
 
-function AssigneePanel({ busy, members, onPick }: { busy: boolean; members: Member[]; onPick: (id: string | null) => void }) {
+export function AssigneePanel({
+  busy,
+  members,
+  onPick,
+  allowEmpty = true,
+}: {
+  busy: boolean
+  members: Member[]
+  onPick: (id: string | null) => void
+  /** În repararea publicării, „Fără responsabil” n-ar repara nimic. */
+  allowEmpty?: boolean
+}) {
   const [query, setQuery] = useState('')
   const listRef = useRef<HTMLDivElement>(null)
   // Aceeași listă ca la un singur element: consultanți activi, membri ai proiectului.
@@ -395,10 +406,12 @@ function AssigneePanel({ busy, members, onPick }: { busy: boolean; members: Memb
           </p>
         )}
         {shown.map(m => option(m.id, m, profileDisplayName(m)))}
-        <div className="mt-1 border-t border-rule pt-1">
-          {option(null, null, 'Fără responsabil')}
-          <p className="px-2 pb-1 text-[11px] leading-4 text-ink-faint">Ce e vizibil clientului rămâne cu responsabilul lui; îți spun câte.</p>
-        </div>
+        {allowEmpty && (
+          <div className="mt-1 border-t border-rule pt-1">
+            {option(null, null, 'Fără responsabil')}
+            <p className="px-2 pb-1 text-[11px] leading-4 text-ink-faint">Ce e vizibil clientului rămâne cu responsabilul lui; îți spun câte.</p>
+          </div>
+        )}
       </div>
     </div>
   )

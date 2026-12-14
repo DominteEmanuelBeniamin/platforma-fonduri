@@ -207,6 +207,11 @@ interface DocumentRequestsProps {
    * lista completă rămâne pentru reordonare, contoare și fișa deschisă.
    */
   hiddenRequestIds?: ReadonlySet<string>
+  /**
+   * Filtrul „Doar ce nu vede clientul” (#152): rânduri scoase din listă, fără
+   * să fie numărate ca finalizate ascunse.
+   */
+  filteredRequestIds?: ReadonlySet<string> | null
   /** Arată cererile ascunse din lista asta. */
   onRevealRequests?: (ids: string[]) => void
   /** Proiectul e încheiat: lista se poate doar citi, de oricine (8 octombrie 2026). */
@@ -247,6 +252,7 @@ export default function DocumentRequests({
   autoOpenRequestId,
   canCloseRequests = false,
   hiddenRequestIds,
+  filteredRequestIds,
   onRevealRequests,
   readOnly = false,
   prepareReopen = false,
@@ -464,10 +470,19 @@ export default function DocumentRequests({
   // lista completă — din ea se trimite ordinea, ca cele ascunse să-și păstreze
   // locul (`mergeVisibleOrder`).
   const visibleRequests = useMemo(
-    () => (hiddenRequestIds ? requests.filter(r => !hiddenRequestIds.has(r.id)) : requests),
-    [requests, hiddenRequestIds],
+    () => (hiddenRequestIds || filteredRequestIds
+      ? requests.filter(r => !hiddenRequestIds?.has(r.id) && !filteredRequestIds?.has(r.id))
+      : requests),
+    [requests, hiddenRequestIds, filteredRequestIds],
   )
-  const hiddenHere = requests.length - visibleRequests.length
+  const hiddenHere = hiddenRequestIds
+    ? requests.filter(r => hiddenRequestIds.has(r.id) && !filteredRequestIds?.has(r.id)).length
+    : 0
+  // Documentele trimise la vedere: fără cele scoase de filtru.
+  const shownOutgoingDocs = useMemo(
+    () => (filteredRequestIds ? outgoingDocs.filter((doc: DocumentRequest) => !filteredRequestIds.has(doc.id)) : outgoingDocs),
+    [outgoingDocs, filteredRequestIds],
+  )
 
   // Drag & drop reorder — override temporar peste ordinea din API până la refresh
   const [draggedReqId, setDraggedReqId] = useState<string | null>(null)
@@ -967,7 +982,7 @@ export default function DocumentRequests({
   const requestColumns = activityColumnsTemplate({ visibility: isAdminOrConsultant, actions: canChange, select: selectable })
   // Căsuța din antet bifează cererile la vedere (trec de filtre), nu pe cele ascunse.
   const requestKeys = displayRequests.map(r => `request:${r.id}`)
-  const sentKeys = outgoingDocs.map((doc: DocumentRequest) => `request:${doc.id}`)
+  const sentKeys = shownOutgoingDocs.map((doc: DocumentRequest) => `request:${doc.id}`)
   // Ramurile pleacă de sub săgeata activității, care se mută cu coloana căsuțelor.
   const treeLeft = selectable ? '@min-[50rem]:left-[calc(var(--table-select-col)+1.3rem)]' : '@min-[50rem]:left-[1.3rem]'
 
@@ -1058,9 +1073,9 @@ export default function DocumentRequests({
           // Documentele trimise, pe aceeași grilă cu tabelul și cu muchie
           // neutră: verdele e semnalul „gata”, nu decor (S-20, Z-05).
           <div style={{ '--sent-cols': sentColumns } as CSSProperties}>
-            {outgoingDocs.length === 0 ? (
+            {shownOutgoingDocs.length === 0 ? (
               <p className="px-3 py-3 text-sm text-ink-soft">
-                {isClient ? 'Niciun document publicat de consultant încă.' : canChange ? 'Niciun document trimis încă. Trimite-le cu „Trimite documente”, sus.' : 'Niciun document trimis încă.'}
+                {outgoingDocs.length > 0 ? 'Clientul vede toate documentele trimise.' : isClient ? 'Niciun document publicat de consultant încă.' : canChange ? 'Niciun document trimis încă. Trimite-le cu „Trimite documente”, sus.' : 'Niciun document trimis încă.'}
               </p>
             ) : (
               <>
@@ -1072,7 +1087,7 @@ export default function DocumentRequests({
                   {isAdminOrConsultant && <span aria-hidden="true" className="flex items-center justify-center">Vizibil clientului</span>}
                   {canChange && <span aria-hidden="true" />}
                 </div>
-                {outgoingDocs.map((doc: DocumentRequest) => (
+                {shownOutgoingDocs.map((doc: DocumentRequest) => (
                   <div
                     key={doc.id}
                     id={`request-${doc.id}`}
