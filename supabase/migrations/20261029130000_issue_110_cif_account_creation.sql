@@ -1,4 +1,4 @@
--- Requires the TypeScript preflight fingerprint in the same SQL session.
+-- Existing profiles require the TypeScript preflight fingerprint in the same SQL session.
 -- Never apply before coordinated rollout of the phase 3 account routes.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
@@ -10,7 +10,8 @@ DECLARE v_fingerprint text;
 BEGIN
   SELECT md5(coalesce(jsonb_agg(jsonb_build_array(id, role, cif) ORDER BY id), '[]'::jsonb)::text)
     INTO v_fingerprint FROM public.profiles;
-  IF current_setting('app.issue110_cif_preflight', true) IS DISTINCT FROM v_fingerprint THEN
+  IF EXISTS (SELECT 1 FROM public.profiles)
+     AND current_setting('app.issue110_cif_preflight', true) IS DISTINCT FROM v_fingerprint THEN
     RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'CIF_PREFLIGHT_REQUIRED';
   END IF;
 END

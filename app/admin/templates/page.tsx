@@ -1110,6 +1110,8 @@ function AdminTemplatesContent() {
     const ineligible = preview.ineligible ?? []
 
     if (affectedEligible.length === 0 && ineligible.length === 0) {
+      if (previewData.cleared) setTemplates(current => current.map(template =>
+        template.id === templateId ? { ...template, unpropagated_changes_at: null } : template))
       showToast('Nu există proiecte care necesită propagarea modificărilor.', 'info')
       return false
     }
@@ -1197,7 +1199,7 @@ function AdminTemplatesContent() {
       else showToast('Modificările template-ului au fost propagate.', 'success')
       const appliedId = propagationTemplateId
       setTemplates(current => current.map(template =>
-        template.id === appliedId ? { ...template, unpropagated_changes_at: null } : template))
+        template.id === appliedId ? { ...template, unpropagated_changes_at: applyData.pending ? (template.unpropagated_changes_at || new Date().toISOString()) : null } : template))
       closeTemplatePropagation()
     } catch (error: any) {
       setPropagationError(error?.message || 'Propagarea template-ului a eșuat')
