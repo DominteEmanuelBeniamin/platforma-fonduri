@@ -1080,7 +1080,7 @@ export default function DocumentRequests({
             ) : (
               <>
                 <HeaderRow
-                  className="h-8 grid-cols-(--sent-cols) border-b border-rule"
+                  className="grid-cols-(--sent-cols) border-b border-rule"
                   select={selectable ? <GroupCheckbox keys={sentKeys} label="Selectează toate documentele trimise clientului" /> : undefined}
                 >
                   <span className="flex items-center pl-3">Document</span>
@@ -1177,7 +1177,8 @@ export default function DocumentRequests({
                 activitate deasupra, are antetul lui — doar pe coloane. */}
             {!activityId && (
               <HeaderRow
-                className="h-7 grid-cols-(--req-cols) border-b border-rule/70"
+                height="h-7"
+                className="grid-cols-(--req-cols) border-b border-rule/70"
                 select={selectable ? <GroupCheckbox keys={requestKeys} label="Selectează toate cererile generale" /> : undefined}
               >
                 <span className="col-span-2 flex items-center pl-6">Cerere</span>

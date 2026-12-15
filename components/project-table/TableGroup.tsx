@@ -33,27 +33,36 @@ export function activityColumnsTemplate({ visibility, actions, select = false }:
  * singure. Etichetele sunt doar pentru ochi, deci rândul lor e `aria-hidden`.
  * Căsuța selecției (`select`, când tabelul are coloana ei) e un control
  * adevărat: nu intră sub `aria-hidden`, ci stă deasupra primei coloane, a cărei
- * celulă din rândul etichetelor rămâne goală (#152).
+ * celulă din rândul etichetelor rămâne goală (#152). E pusă lângă rând, nu
+ * într-un înveliș comun, ca antetul să rămână frate cu rândurile și cu sumarul.
  */
-export function HeaderRow({ select, className, children }: { select?: ReactNode; className: string; children: ReactNode }) {
+export function HeaderRow({ select, height = 'h-8', className, children }: {
+  select?: ReactNode
+  /** Înălțimea rândului; căsuța se centrează pe ea. */
+  height?: 'h-7' | 'h-8'
+  className: string
+  children: ReactNode
+}) {
   const hasSelect = select !== undefined && select !== null && select !== false
   return (
-    <div className="relative hidden @min-[50rem]:block">
-      <div aria-hidden="true" className={`grid text-[11px] font-medium text-ink-faint ${className}`}>
+    <>
+      {hasSelect && (
+        <div className="relative hidden @min-[50rem]:block">
+          <div className={`absolute left-0 top-0 flex ${height} w-(--table-select-col) items-center justify-center`}>{select}</div>
+        </div>
+      )}
+      <div aria-hidden="true" className={`hidden text-[11px] font-medium text-ink-faint @min-[50rem]:grid ${height} ${className}`}>
         {hasSelect && <div />}
         {children}
       </div>
-      {hasSelect && (
-        <div className="absolute inset-y-0 left-0 flex w-(--table-select-col) items-center justify-center">{select}</div>
-      )}
-    </div>
+    </>
   )
 }
 
 /** Antetul coloanelor activităților. */
 export function ColumnHeader({ labels, first, select }: { labels: string[]; first: string; select?: ReactNode }) {
   return (
-    <HeaderRow select={select} className="h-8 grid-cols-(--cols) border-b border-rule">
+    <HeaderRow select={select} className="grid-cols-(--cols) border-b border-rule">
       <span className="flex items-center pl-9">{first}</span>
       {labels.map((label, i) => (
         <span key={`${label}-${i}`} className="flex items-center justify-center px-2 text-center leading-tight">
