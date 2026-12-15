@@ -119,9 +119,9 @@ test('editorul: de la deschidere la salvare, baza și Storage sunt exact ce e pe
     { name: 'Faza Alfa', activities: [{ name: 'Alfa 2', docs: ['Doc A2a', 'Doc A2b'] }, { name: 'Alfa 1', docs: ['Doc A1b', 'Doc A1a'] }] },
   ])
 
-  const saved = page.waitForResponse(r => r.url().endsWith(`/api/admin/templates/${template.id}/tree`) && r.request().method() === 'PUT')
+  // Ciorna s-a salvat singură pe parcurs (#150); „Gata” trimite ce a rămas
+  // (poate nimic) și închide. Baza, nu o cerere anume, spune dacă e totul acolo.
   await editor.save.click()
-  expect((await saved).status()).toBe(200)
   await expect(editor.heading).toHaveCount(0)
 
   expect(dbTree(template.id)).toEqual(screen)

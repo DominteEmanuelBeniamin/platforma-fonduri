@@ -5,7 +5,7 @@ import { createClient } from '@supabase/supabase-js'
 import { requireAdmin } from '@/app/api/_utils/auth'
 import { createStoragePathChecker, loadTemplateTree } from '@/app/api/_utils/template-tree'
 import { mapWithConcurrency } from '@/lib/template-tree'
-import { clearTemplateChanged } from '@/app/api/_utils/template-changes'
+import { buildProjectPreview, needsPropagation } from '@/app/api/_utils/propagation-preview'
 import { isProjectActive } from '@/lib/project-lifecycle'
 
 const supabaseAdmin = createClient(
@@ -762,7 +762,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     const { data: template, error: templateError } = await supabaseAdmin
       .from('project_templates')
-      .select('id, name, status')
+      .select('id, name, status, unpropagated_changes_at')
       .eq('id', templateId)
       .maybeSingle()
 
@@ -816,12 +816,25 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       ip_address: req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || null,
     })
 
-    // Eticheta „Modificări neaplicate” pleacă doar când nimic n-a eșuat.
-    if (results.every((result: any) => result?.status !== 'failed')) {
-      await clearTemplateChanged(templateId)
+    // Eticheta „Modificări neaplicate” pleacă abia când toate proiectele în
+    // lucru au primit modificările, nu doar cele alese acum. Arborele se
+    // recitește: aplicarea marchează modelele lipsă din storage, iar fără
+    // marcaj ele ar apărea în continuare „de propagat”.
+    const [{ data: allProjects, error: allProjectsError }, currentTree] = await Promise.all([
+      supabaseAdmin.from('projects').select('id, title, lifecycle_status').eq('template_id', templateId),
+      loadTemplateTree(supabaseAdmin, templateId, 'id'),
+    ])
+    if (allProjectsError) throw allProjectsError
+    const remaining = await mapWithConcurrency((allProjects ?? []).filter(isProjectActive), PROJECT_CONCURRENCY,
+      project => buildProjectPreview(supabaseAdmin, project, currentTree ?? templateTree))
+    const pending = results.some((result: any) => result?.status === 'failed') || remaining.some(needsPropagation)
+    if (!pending && template.unpropagated_changes_at) {
+      const { error } = await supabaseAdmin.from('project_templates').update({ unpropagated_changes_at: null })
+        .eq('id', templateId).eq('unpropagated_changes_at', template.unpropagated_changes_at)
+      if (error) throw error
     }
 
-    return NextResponse.json({ ok: true, results })
+    return NextResponse.json({ ok: true, results, pending })
   } catch (error: any) {
     console.error('POST propagation apply error:', error)
     return NextResponse.json({ error: error.message ?? 'Server error' }, { status: 500 })

@@ -47,7 +47,15 @@ let statusIds: string[] = []
 
 type Json = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
+// Ultima versiune văzută a fiecărui șablon (#150): PUT /tree o cere, ca un
+// editor rămas în urmă să primească conflict în loc să suprascrie.
+const versions = new Map<string, number>()
+
 async function api(method: string, path: string, body?: unknown) {
+  const treePut = method === 'PUT' ? /\/api\/admin\/templates\/([^/]+)\/tree$/.exec(path) : null
+  if (treePut && body && typeof body === 'object' && !('base_version' in body)) {
+    body = { ...body, base_version: versions.get(treePut[1]) }
+  }
   const started = performance.now()
   const res = await fetch(`${CONFIG.baseUrl}${path}`, {
     method,
@@ -55,7 +63,10 @@ async function api(method: string, path: string, body?: unknown) {
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const json = await res.json().catch(() => null) as Json | null
-  return { status: res.status, json: json ?? {}, ms: performance.now() - started }
+  const ms = performance.now() - started
+  const template = json?.template as Json | undefined
+  if (template?.id && typeof template.tree_version === 'number') versions.set(template.id, template.tree_version)
+  return { status: res.status, json: json ?? {}, ms }
 }
 
 async function ok(method: string, path: string, body?: unknown) {
@@ -274,16 +285,108 @@ test('salvare, import și propagare: corecte și fără cereri element cu elemen
   expect(leftover, 'după propagare nu mai rămâne nimic de propagat').toEqual([])
 })
 
+test('eticheta „Modificări neaplicate”: doar din schimbările șablonului, fără proiectele încheiate', async () => {
+  const template = await createTemplate({
+    name: `${PREFIX} etichetă`, slug: `e2e-eticheta-${STAMP}`,
+    phases: [{ id: 'p0', name: 'Faza 1', project_status_id: statusIds[0], activities: [
+      { id: 'p0a0', name: 'Activitate 1', document_requirements: ['Cerere 1', 'Cerere 2'].map(name => ({
+        id: name, name, requirement_type: 'obligatoriu', attachments: [],
+      })) },
+    ] }],
+  })
+  await ok('PATCH', `/api/admin/templates/${template.id}`, { status: 'published' })
+
+  /** Ce vede adminul în lista de șabloane. */
+  const label = async () => {
+    const { json } = await ok('GET', '/api/admin/templates')
+    return Boolean((json.templates as Json[]).find(item => item.id === template.id)?.unpropagated_changes_at)
+  }
+  const changeTemplate = async (edit: (tree: Json) => void) => {
+    const tree = editorTree((await ok('GET', `/api/admin/templates/${template.id}`)).json.template)
+    edit(tree)
+    await ok('PUT', `/api/admin/templates/${template.id}/tree`, tree)
+  }
+  const addPhase = (name: string) => changeTemplate(tree => {
+    tree.phases.push({ id: name, name, project_status_id: statusIds[0], activities: [] })
+  })
+  const apply = async (...projectIds: string[]) =>
+    (await ok('POST', `/api/admin/templates/${template.id}/propagation/apply`, { project_ids: projectIds })).json
+
+  await addPhase('Faza 2')
+  expect(await label(), 'șablon nefolosit').toBe(false)
+
+  const projects: string[] = []
+  for (const name of ['unu', 'doi', 'încheiat']) {
+    const id = await createProject(`${PREFIX} etichetă ${name}`)
+    await ok('POST', `/api/projects/${id}/import-template`, { template_id: template.id })
+    projects.push(id)
+  }
+  const [first, second, closed] = projects
+  await apply(first, second, closed)
+  expect(await label(), 'toate proiectele sunt la zi').toBe(false)
+
+  // Un nume schimbat și o cerere ștearsă într-un proiect nu sunt modificări ale
+  // șablonului: propagarea le-ar anula, deci eticheta n-are voie s-o ceară.
+  const { data: activity } = await service.from('project_activities')
+    .select('id, phase_id, phase:project_phases!inner(project_id)').eq('phase.project_id', first).single()
+  await ok('PATCH', `/api/projects/${first}/phases/${activity!.phase_id}/activities/${activity!.id}`, { name: 'Nume ales în proiect' })
+  const { data: request } = await service.from('document_requirements').select('id')
+    .eq('project_id', first).eq('name', 'Cerere 2').single()
+  await ok('DELETE', `/api/document-requests/${request!.id}`, { delete_reason: 'nu e cazul' })
+  expect(await label(), 'modificări făcute doar în proiect').toBe(false)
+
+  // Șablon schimbat: eticheta rămâne până primesc toate proiectele în lucru,
+  // iar cel încheiat, care nu primește nimic, n-o ține aprinsă.
+  await ok('POST', `/api/projects/${closed}/close`, {})
+  await addPhase('Faza 3')
+  expect(await label(), 'șablon schimbat').toBe(true)
+  expect((await apply(first)).pending, 'al doilea proiect încă n-a primit').toBe(true)
+  expect(await label()).toBe(true)
+  expect((await apply(second)).pending, 'a rămas doar proiectul încheiat').toBe(false)
+  expect(await label(), 'toate proiectele în lucru au primit').toBe(false)
+  const preview = (await ok('POST', `/api/admin/templates/${template.id}/propagation/preview`, {})).json
+  expect((preview.ineligible as Json[]).map(project => project.project_id)).toEqual([closed])
+
+  // Un model lipsă din storage se aplică fără fișier: nu mai e nimic de făcut,
+  // deci eticheta se stinge din prima.
+  await changeTemplate(tree => tree.phases[0].activities[0].document_requirements.push({
+    id: 'fara-fisier', name: 'Cerere cu model lipsă', requirement_type: 'optional',
+    attachments: [{ storage_path: `templates/attachments/eticheta-lipsa-${STAMP}.pdf`, original_name: 'lipsa.pdf' }],
+  }))
+  expect((await apply(first, second)).pending, 'model lipsă din storage').toBe(false)
+  expect(await label()).toBe(false)
+
+  // Fără proiecte în lucru nu are unde să fie aplicată; redeschiderea o aduce înapoi.
+  for (const id of [first, second]) await ok('POST', `/api/projects/${id}/close`, {})
+  await addPhase('Faza 4')
+  expect(await label(), 'doar proiecte încheiate').toBe(false)
+  await ok('POST', `/api/projects/${second}/reopen`, {})
+  expect(await label(), 'proiect redeschis').toBe(true)
+})
+
 test('salvarea respinge elemente care nu aparțin șablonului', async () => {
   const template = await createTemplate({
     name: `${PREFIX} validare`, slug: `e2e-validare-${STAMP}`,
     phases: [{ id: 'a', name: 'Unu', project_status_id: statusIds[0], activities: [{ id: 'b', name: 'X', document_requirements: [] }] }],
   })
+  // O fază a altui șablon: există în baza de date, deci nu poate fi „nouă”
+  // (de la #150, un UUID necunoscut e un element nou, generat în browser).
+  const other = await createTemplate({
+    name: `${PREFIX} alt șablon`, slug: `e2e-alt-${STAMP}`,
+    phases: [{ id: 'x', name: 'Străină', project_status_id: statusIds[0], activities: [] }],
+  })
   const foreign = editorTree(template)
-  foreign.phases[0].id = '20000000-0000-4000-8000-000000000999'
+  foreign.phases[0].id = other.phases[0].id
   const res = await api('PUT', `/api/admin/templates/${template.id}/tree`, foreign)
-  expect(res.status).toBe(400)
-  expect(res.json.error).toMatch(/nu aparține acestui șablon/)
+  expect(res.status).toBe(409)
+  expect(res.json.code).toBe('template_item_gone')
+  // Un element al acestui șablon, trimis pe alt nivel.
+  const wrongLevel = editorTree(template)
+  wrongLevel.phases[0].id = template.phases[0].activities[0].id
+  wrongLevel.phases[0].activities = []
+  const misplaced = await api('PUT', `/api/admin/templates/${template.id}/tree`, wrongLevel)
+  expect(misplaced.status).toBe(400)
+  expect(misplaced.json.message ?? misplaced.json.error).toMatch(/nu aparține acestui șablon/)
 
   const outgoing = editorTree(template)
   outgoing.phases[0].activities[0].document_requirements.push({ id: 'c', name: 'Fără fișier', is_outgoing: true, attachments: [] })
@@ -323,9 +426,13 @@ test('editorul din interfață: o singură cerere per salvare, de la creare la p
   await page.getByRole('dialog', { name: 'Duplici activitatea «Activitate UI 1»?' }).getByRole('button', { name: 'Duplică' }).click()
   await expect(page.getByText('Am duplicat activitatea «Activitate UI 1»: copia e «Activitate UI 1 (copie)».')).toBeVisible()
 
-  writes.length = 0
+  // Ciorna se creează singură, după nume și prima fază (#150): un singur
+  // POST, apoi doar salvări ale întregului arbore, niciodată element cu element.
   await save(page, name)
-  expect(writes).toEqual(['POST /api/admin/templates'])
+  const templateWrites = writes.filter(write => write.includes('/api/admin/templates'))
+  expect(templateWrites.filter(write => write === 'POST /api/admin/templates')).toHaveLength(1)
+  expect(templateWrites[0]).toBe('POST /api/admin/templates')
+  expect(templateWrites.slice(1).every(write => /^PUT \/api\/admin\/templates\/[^/]+\/tree$/.test(write)), templateWrites.join('\n')).toBe(true)
   const { data: row } = await service.from('project_templates').select('id').eq('name', name).single()
   created.templates.add(row!.id)
   const templateId = row!.id as string
@@ -343,6 +450,7 @@ test('editorul din interfață: o singură cerere per salvare, de la creare la p
 
   // Editare: redenumire cerere, mutare fază, ștergere activitate.
   await templateAction(page, name, 'Editează')
+  writes.length = 0
   // La deschidere fazele sunt strânse (S-24).
   await expect(page.getByRole('button', { name: /^Restrânge faza/ })).toHaveCount(0)
   await expandEditor(page)
@@ -367,9 +475,10 @@ test('editorul din interfață: o singură cerere per salvare, de la creare la p
   // Ștergerea din editor se confirmă cu un clic, fără cuvânt de tastat.
   await page.getByRole('dialog', { name: `Ștergi activitatea «${copyName}»?` }).getByRole('button', { name: 'Șterge activitatea' }).click()
 
-  writes.length = 0
   await save(page, name)
-  expect(writes).toEqual([`PUT /api/admin/templates/${templateId}/tree`])
+  // Fiecare acțiune a plecat singură, ca o salvare a întregului arbore.
+  expect(writes.length).toBeGreaterThan(0)
+  expect(writes.every(write => write === `PUT /api/admin/templates/${templateId}/tree`), writes.join('\n')).toBe(true)
   tree = await templateTree(templateId)
   expect(tree.map(phase => phase.name)).toEqual(['Faza UI 2', 'Faza UI 1 bis'])
   expect(tree[0].activities[0].docs).toEqual(['Cerere UI 2.1 redenumită', 'Cerere UI 2.2'])
@@ -498,10 +607,14 @@ test('nume unice: 409 cu mesaj sub nume; duplicarea cere confirmare și numește
   await page.goto('/admin/templates', { waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Șablon nou' }).click()
   await page.getByPlaceholder('Ex: Proiect Standard').fill(name)
-  await page.getByRole('button', { name: 'Creează template' }).click()
-  await expect(page.getByText(`Există deja un șablon numit «${name}». Alege alt nume.`)).toBeVisible({ timeout: 15_000 })
+  // Ciorna se creează după nume și prima fază (#150, D8).
+  await addEditorPhase(page, 'Faza 1')
+  // Mesajul stă sub nume (și se repetă în starea salvării, „Nesalvat: …”).
+  const nameField = page.locator('label').filter({ has: page.getByPlaceholder('Ex: Proiect Standard') })
+  await expect(nameField).toContainText(`Există deja un șablon numit «${name}». Alege alt nume.`, { timeout: 15_000 })
   await expect(page.getByRole('heading', { name: 'Șablon nou' })).toBeVisible()
-  await page.getByRole('button', { name: 'Anulează', exact: true }).click()
+  // Ciornele n-au „Anulează”; ieșirea din fâșia de locație întreabă, fiindcă nimic nu s-a putut salva.
+  await page.getByRole('navigation', { name: 'Locație' }).getByRole('button', { name: 'Șabloane' }).click()
   await page.getByRole('dialog', { name: 'Renunți la modificări?' }).getByRole('button', { name: 'Renunță la modificări' }).click()
 
   // Duplicarea: confirmare, apoi „X (copie)”; copia copiei, „X (copie 2)” (Z-01).
@@ -533,13 +646,22 @@ async function addDoc(page: Page, phaseIndex: number, docName: string) {
   await expect(page.getByPlaceholder('Ex: Certificat constatator')).toHaveCount(0)
 }
 
-/** Salvează și așteaptă răspunsul serverului și închiderea formularului. */
+/**
+ * Salvează și așteaptă închiderea formularului. O ciornă se salvează singură:
+ * „Gata” trimite doar ce a mai rămas (poate nimic), deci nu se așteaptă un
+ * răspuns anume; un șablon publicat se salvează cu „Salvează modificările”.
+ */
 async function save(page: Page, templateName: string) {
-  const response = page.waitForResponse(res =>
-    /\/api\/admin\/templates(\/[^/]+\/tree)?$/.test(new URL(res.url()).pathname)
-    && ['POST', 'PUT'].includes(res.request().method()))
-  await page.getByRole('button', { name: /^(Salvează modificările|Creează template)$/ }).click()
-  expect((await response).ok()).toBe(true)
+  const done = page.getByRole('button', { name: 'Gata', exact: true })
+  if (await done.isVisible()) {
+    await done.click()
+  } else {
+    const response = page.waitForResponse(res =>
+      /\/api\/admin\/templates(\/[^/]+\/tree)?$/.test(new URL(res.url()).pathname)
+      && ['POST', 'PUT'].includes(res.request().method()))
+    await page.getByRole('button', { name: /^(Salvează modificările|Creează template)$/ }).click()
+    expect((await response).ok()).toBe(true)
+  }
   await expect(page.getByRole('heading', { name: /^(Editează șablonul|Șablon nou)$/ })).toHaveCount(0, { timeout: 30_000 })
   await expect(templateMenu(page, templateName)).toBeVisible()
 }

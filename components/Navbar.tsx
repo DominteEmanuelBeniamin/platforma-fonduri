@@ -10,6 +10,7 @@ import { useProjectChatUnread } from "@/app/providers/ProjectChatUnreadProvider"
 import NotificationsBell from "@/components/NotificationsBell"
 import { IconButton } from "@/components/ui/IconButton"
 import { Counter } from "@/components/ui/Counter"
+import { useLeaveGuard } from "@/app/providers/LeaveGuardProvider"
 
 /**
  * Panoul-director din holul clădirii. Nu pastile plutitoare pe sticlă mată —
@@ -37,7 +38,12 @@ export default function Navbar() {
     unreadProjectCount,
   } = useProjectChatUnread(isLoggedIn)
 
+  const { confirmLeave } = useLeaveGuard()
+
   const handleLogout = async () => {
+    // Ieșirea din cont șterge copiile locale ale șabloanelor: cu lucru
+    // nesalvat în editor, întâi garda (#150).
+    if (!(await confirmLeave())) return
     await signOut()
     router.replace('/login')
   }
