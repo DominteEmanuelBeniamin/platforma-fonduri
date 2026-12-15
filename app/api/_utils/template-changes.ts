@@ -31,17 +31,3 @@ export async function markTemplateChanged(template: { id: string; status: Templa
     console.error('markTemplateChanged failed:', { templateId: template.id, error })
   }
 }
-
-/** Golește eticheta după ce adminul a aplicat modificările în proiecte. */
-export async function clearTemplateChanged(templateId: string) {
-  try {
-    const admin = createSupabaseServiceClient()
-    const { error } = await admin
-      .from('project_templates')
-      .update({ unpropagated_changes_at: null })
-      .eq('id', templateId)
-    if (error) console.error('clearTemplateChanged failed:', { templateId, error })
-  } catch (error) {
-    console.error('clearTemplateChanged failed:', { templateId, error })
-  }
-}

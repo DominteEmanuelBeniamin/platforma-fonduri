@@ -18,6 +18,17 @@ function addBlockedReason(blocked: string[], reason: string) {
   if (!blocked.includes(reason)) blocked.push(reason)
 }
 
+/**
+ * Proiectul mai are ceva de primit din șablon sau e blocat de un conflict.
+ * Eticheta „Modificări neaplicate” se stinge când niciun proiect în lucru nu
+ * mai e așa. Cele încheiate nu se întreabă: nu primesc nimic din șablon (D8),
+ * deci ar ține eticheta aprinsă până la redeschidere.
+ */
+export function needsPropagation(preview: Awaited<ReturnType<typeof buildProjectPreview>>) {
+  const { phases, activities, document_requests } = preview.totals
+  return !preview.eligible || phases + activities + document_requests > 0
+}
+
 export async function buildProjectPreview(supabaseAdmin: SupabaseClient, project: any, template: any) {
   const { data: phases, error: phasesError } = await supabaseAdmin
     .from('project_phases')

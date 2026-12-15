@@ -285,6 +285,85 @@ test('salvare, import și propagare: corecte și fără cereri element cu elemen
   expect(leftover, 'după propagare nu mai rămâne nimic de propagat').toEqual([])
 })
 
+test('eticheta „Modificări neaplicate”: doar din schimbările șablonului, fără proiectele încheiate', async () => {
+  const template = await createTemplate({
+    name: `${PREFIX} etichetă`, slug: `e2e-eticheta-${STAMP}`,
+    phases: [{ id: 'p0', name: 'Faza 1', project_status_id: statusIds[0], activities: [
+      { id: 'p0a0', name: 'Activitate 1', document_requirements: ['Cerere 1', 'Cerere 2'].map(name => ({
+        id: name, name, requirement_type: 'obligatoriu', attachments: [],
+      })) },
+    ] }],
+  })
+  await ok('PATCH', `/api/admin/templates/${template.id}`, { status: 'published' })
+
+  /** Ce vede adminul în lista de șabloane. */
+  const label = async () => {
+    const { json } = await ok('GET', '/api/admin/templates')
+    return Boolean((json.templates as Json[]).find(item => item.id === template.id)?.unpropagated_changes_at)
+  }
+  const changeTemplate = async (edit: (tree: Json) => void) => {
+    const tree = editorTree((await ok('GET', `/api/admin/templates/${template.id}`)).json.template)
+    edit(tree)
+    await ok('PUT', `/api/admin/templates/${template.id}/tree`, tree)
+  }
+  const addPhase = (name: string) => changeTemplate(tree => {
+    tree.phases.push({ id: name, name, project_status_id: statusIds[0], activities: [] })
+  })
+  const apply = async (...projectIds: string[]) =>
+    (await ok('POST', `/api/admin/templates/${template.id}/propagation/apply`, { project_ids: projectIds })).json
+
+  await addPhase('Faza 2')
+  expect(await label(), 'șablon nefolosit').toBe(false)
+
+  const projects: string[] = []
+  for (const name of ['unu', 'doi', 'încheiat']) {
+    const id = await createProject(`${PREFIX} etichetă ${name}`)
+    await ok('POST', `/api/projects/${id}/import-template`, { template_id: template.id })
+    projects.push(id)
+  }
+  const [first, second, closed] = projects
+  await apply(first, second, closed)
+  expect(await label(), 'toate proiectele sunt la zi').toBe(false)
+
+  // Un nume schimbat și o cerere ștearsă într-un proiect nu sunt modificări ale
+  // șablonului: propagarea le-ar anula, deci eticheta n-are voie s-o ceară.
+  const { data: activity } = await service.from('project_activities')
+    .select('id, phase_id, phase:project_phases!inner(project_id)').eq('phase.project_id', first).single()
+  await ok('PATCH', `/api/projects/${first}/phases/${activity!.phase_id}/activities/${activity!.id}`, { name: 'Nume ales în proiect' })
+  const { data: request } = await service.from('document_requirements').select('id')
+    .eq('project_id', first).eq('name', 'Cerere 2').single()
+  await ok('DELETE', `/api/document-requests/${request!.id}`, { delete_reason: 'nu e cazul' })
+  expect(await label(), 'modificări făcute doar în proiect').toBe(false)
+
+  // Șablon schimbat: eticheta rămâne până primesc toate proiectele în lucru,
+  // iar cel încheiat, care nu primește nimic, n-o ține aprinsă.
+  await ok('POST', `/api/projects/${closed}/close`, {})
+  await addPhase('Faza 3')
+  expect(await label(), 'șablon schimbat').toBe(true)
+  expect((await apply(first)).pending, 'al doilea proiect încă n-a primit').toBe(true)
+  expect(await label()).toBe(true)
+  expect((await apply(second)).pending, 'a rămas doar proiectul încheiat').toBe(false)
+  expect(await label(), 'toate proiectele în lucru au primit').toBe(false)
+  const preview = (await ok('POST', `/api/admin/templates/${template.id}/propagation/preview`, {})).json
+  expect((preview.ineligible as Json[]).map(project => project.project_id)).toEqual([closed])
+
+  // Un model lipsă din storage se aplică fără fișier: nu mai e nimic de făcut,
+  // deci eticheta se stinge din prima.
+  await changeTemplate(tree => tree.phases[0].activities[0].document_requirements.push({
+    id: 'fara-fisier', name: 'Cerere cu model lipsă', requirement_type: 'optional',
+    attachments: [{ storage_path: `templates/attachments/eticheta-lipsa-${STAMP}.pdf`, original_name: 'lipsa.pdf' }],
+  }))
+  expect((await apply(first, second)).pending, 'model lipsă din storage').toBe(false)
+  expect(await label()).toBe(false)
+
+  // Fără proiecte în lucru nu are unde să fie aplicată; redeschiderea o aduce înapoi.
+  for (const id of [first, second]) await ok('POST', `/api/projects/${id}/close`, {})
+  await addPhase('Faza 4')
+  expect(await label(), 'doar proiecte încheiate').toBe(false)
+  await ok('POST', `/api/projects/${second}/reopen`, {})
+  expect(await label(), 'proiect redeschis').toBe(true)
+})
+
 test('salvarea respinge elemente care nu aparțin șablonului', async () => {
   const template = await createTemplate({
     name: `${PREFIX} validare`, slug: `e2e-validare-${STAMP}`,
