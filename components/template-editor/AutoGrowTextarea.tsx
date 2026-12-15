@@ -12,12 +12,15 @@ import { useLayoutEffect, useRef } from 'react'
 export function AutoGrowTextarea({
   value,
   onChange,
+  onBlur,
   placeholder,
   id,
   className = '',
 }: {
   value: string
   onChange: (value: string) => void
+  /** Ieșirea din câmp: salvarea automată nu mai așteaptă cele 2 s (#150, D2). */
+  onBlur?: () => void
   placeholder?: string
   id?: string
   className?: string
@@ -38,6 +41,7 @@ export function AutoGrowTextarea({
       id={id}
       value={value}
       onChange={event => onChange(event.target.value)}
+      onBlur={onBlur}
       placeholder={placeholder}
       rows={2}
       className={`block min-h-[calc(2lh+1rem)] max-h-[calc(8lh+1rem)] w-full resize-none overflow-y-auto rounded-[var(--radius-plate)] border border-rule bg-plate px-3 py-2 text-sm leading-5 text-ink placeholder:text-ink-faint transition-colors duration-[120ms] [field-sizing:content] focus:border-[var(--sg-accent)] ${className}`}

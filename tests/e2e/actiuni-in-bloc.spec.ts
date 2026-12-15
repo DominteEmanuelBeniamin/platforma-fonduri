@@ -555,7 +555,9 @@ test('§11.18 și faza 3: termenele relative la import; fără dată, ca azi; du
   expect.soft(copyTree.phases[0].activities[0].document_requirements.map((d: Json) => d.deadline_offset_days)).toEqual([-20, null])
 
   // Un editor vechi, fără chei, nu șterge nimic; unul nou schimbă exact ce trimite.
-  const editorTree = (keys: boolean) => ({
+  // Salvarea cere versiunea de la care a pornit editorul (#150).
+  const editorTree = (keys: boolean, version: number) => ({
+    base_version: version,
     name: copyTree.name,
     description: copyTree.description,
     ...(keys ? { deadline_anchor: 'start' } : {}),
@@ -571,10 +573,10 @@ test('§11.18 și faza 3: termenele relative la import; fără dată, ca azi; du
       })),
     })),
   })
-  const kept = (await must(admin, 'PUT', `/api/admin/templates/${copyId}/tree`, editorTree(false))).template
+  const kept = (await must(admin, 'PUT', `/api/admin/templates/${copyId}/tree`, editorTree(false, copyTree.tree_version))).template
   expect.soft(kept.deadline_anchor).toBe('end')
   expect.soft(kept.phases[0].activities[0].deadline_offset_days).toBe(-5)
-  const changed = (await must(admin, 'PUT', `/api/admin/templates/${copyId}/tree`, editorTree(true))).template
+  const changed = (await must(admin, 'PUT', `/api/admin/templates/${copyId}/tree`, editorTree(true, kept.tree_version))).template
   expect.soft(changed.deadline_anchor).toBe('start')
   expect.soft(changed.phases[0].activities[0].deadline_offset_days).toBe(7)
   expect.soft(changed.phases[0].activities[0].document_requirements[0].deadline_offset_days, 'cererea fără cheie își păstrează zilele').toBe(-20)

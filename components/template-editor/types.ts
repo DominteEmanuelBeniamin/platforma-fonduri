@@ -20,7 +20,10 @@ export interface DocumentRequirement {
   description: string
   is_outgoing: boolean
   requirement_type: RequirementType
+  /** Fișiere alese și încă neurcate: se urcă imediat (#150, D9), apoi trec în atașamente. */
   templateFiles: File[]
+  /** Cât se urcă `templateFiles`, sau dacă urcarea a eșuat. */
+  uploadState?: 'uploading' | 'failed'
   templateAttachments: TemplateAttachment[]
   templateFileName: string | null
   templateFileMissingAt?: string | null
@@ -86,6 +89,7 @@ export interface EditorActions {
   setConsultant: (phaseId: string, activityId: string, consultantId: string | undefined) => void
   setActivityOffset: (phaseId: string, activityId: string, offset: number | null) => void
   attachFiles: (phaseId: string, activityId: string, docId: string, files: File[]) => void
+  retryUpload: (phaseId: string, activityId: string, docId: string) => void
   dragStart: (kind: DragKind, parentKey: string, id: string) => void
   dragEnd: () => void
   dragOver: (event: React.DragEvent, kind: DragKind, parentKey: string, id: string) => void

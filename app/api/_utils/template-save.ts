@@ -1,24 +1,56 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Salvarea întregului arbore de șablon dintr-o singură cerere. Planul vine din
-// `lib/template-save-plan.ts`; aici se execută: câte un insert per nivel,
-// actualizările în paralel, scoaterile într-un update per nivel și auditul
-// într-un singur insert. Numărul de cereri către DB nu mai crește cu numărul
-// de elemente, doar cu numărul de elemente modificate (și acelea în paralel).
+// `lib/template-save-plan.ts` (pur, testat); aici se aplică într-o singură
+// tranzacție, prin funcția Postgres `apply_template_save` (#150, D6): totul
+// sau nimic, iar versiunea arborelui crește o dată. supabase-js nu are
+// tranzacții, dar un apel `rpc` rulează într-una.
+//
+// Versiunea (`tree_version`) se verifică de două ori: aici, ca să nu se
+// calculeze degeaba un plan pe un arbore depășit, și în funcție, sub blocarea
+// rândului șablonului, unde contează.
 
+import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { mapWithConcurrency } from '@/lib/template-tree'
-import { planTemplateSave, type SaveAttachmentInput, type SavePlan, type SaveTreeInput } from '@/lib/template-save-plan'
+import {
+  idsOutsideTree,
+  planTemplateSave,
+  type SaveAttachmentInput,
+  type SavePlan,
+  type SaveTreeInput,
+} from '@/lib/template-save-plan'
 import { computeDiff, logActions, type LogActionParams } from './audit'
 import { ATTACHMENT_BUCKET, copyTemplateAttachments, findReferencedPaths } from './attachment-storage'
 import { loadTemplateTree } from './template-tree'
 
-const UPDATE_CONCURRENCY = 8
+export const TEMPLATE_VERSION_CONFLICT = 'template_version_conflict'
 
 export class TemplateSaveError extends Error {
-  constructor(message: string, readonly status = 400) {
+  constructor(
+    message: string,
+    readonly status = 400,
+    readonly code?: string,
+    /** La conflict: arborele actual, ca editorul să-l poată încărca. */
+    readonly template?: any,
+  ) {
     super(message)
   }
 }
+
+/** Răspunsul unei erori de salvare; la conflict, cu arborele actual (#150, 6.4). */
+export function templateSaveErrorResponse(error: TemplateSaveError) {
+  const body: Record<string, unknown> = { error: error.message, message: error.message }
+  if (error.code) body.code = error.code
+  if (error.template) {
+    body.template = error.template
+    body.tree_version = error.template.tree_version
+  }
+  return NextResponse.json(body, { status: error.status })
+}
+
+// Id-urile se caută în bucăți: o listă lungă în `in(...)` depășește lungimea
+// URL-ului acceptată de PostgREST.
+const ID_CHUNK = 100
 
 function orThrow<T extends { error: any }>(result: T) {
   if (result.error) throw result.error
@@ -38,7 +70,7 @@ function plainRow(row: any) {
   return rest
 }
 
-function attachmentRows(documentId: string, attachments: SaveAttachmentInput[], actorId: string) {
+function attachmentRows(documentId: string, attachments: SaveAttachmentInput[]) {
   return attachments.map((attachment, index) => ({
     template_document_requirement_id: documentId,
     storage_path: attachment.storage_path,
@@ -48,31 +80,98 @@ function attachmentRows(documentId: string, attachments: SaveAttachmentInput[], 
     order_index: index,
     missing_at: attachment.missing_at || null,
     missing_checked_at: attachment.missing_checked_at || null,
-    created_by: actorId,
   }))
 }
 
+function planIsEmpty(plan: SavePlan) {
+  return !plan.templateUpdate && Object.entries(plan)
+    .filter(([key]) => key !== 'templateUpdate')
+    .every(([, value]) => Array.isArray(value) && value.length === 0)
+}
+
+/** Id-urile din `ids` care există deja în tabelele de șablon (active sau nu, în orice șablon). */
+async function existingTemplateIds(supabase: SupabaseClient, ids: string[]): Promise<Set<string>> {
+  const found = new Set<string>()
+  if (ids.length === 0) return found
+  const chunks: string[][] = []
+  for (let index = 0; index < ids.length; index += ID_CHUNK) chunks.push(ids.slice(index, index + ID_CHUNK))
+  const tables = ['template_phases', 'template_activities', 'template_document_requirements']
+  await mapWithConcurrency(tables.flatMap(table => chunks.map(chunk => [table, chunk] as const)), 6, async ([table, chunk]) => {
+    const { data } = orThrow(await supabase.from(table).select('id').in('id', chunk))
+    for (const row of data ?? []) found.add((row as { id: string }).id)
+  })
+  return found
+}
+
+/** Planul în forma citită de `apply_template_save`. */
+function rpcPlan(plan: SavePlan) {
+  const replaced = plan.docUpdates.filter(item => item.attachments !== undefined)
+  return {
+    template_update: plan.templateUpdate,
+    phase_inserts: plan.phaseInserts.map(item => item.row),
+    activity_inserts: plan.activityInserts.map(item => item.row),
+    doc_inserts: plan.docInserts.map(item => item.row),
+    phase_updates: plan.phaseUpdates.map(item => ({ id: item.id, set: item.update })),
+    activity_updates: plan.activityUpdates.map(item => ({ id: item.id, set: item.update })),
+    doc_updates: plan.docUpdates.map(item => ({ id: item.id, set: item.update })),
+    attachment_replacements: replaced.map(item => item.id),
+    attachment_inserts: [
+      ...plan.docInserts.flatMap(doc => attachmentRows(doc.row.id, doc.attachments)),
+      ...replaced.flatMap(item => attachmentRows(item.id, item.attachments!)),
+    ],
+    removals: {
+      phases: plan.phaseRemovals.map(item => item.before.id),
+      activities: plan.activityRemovals.map(item => item.before.id),
+      docs: plan.docRemovals.map(item => item.before.id),
+    },
+  }
+}
+
+async function conflict(supabase: SupabaseClient, templateId: string, templateSelect: string | undefined) {
+  const template = await loadTemplateTree(supabase, templateId, templateSelect)
+  if (!template) return new TemplateSaveError('Template negăsit', 404)
+  return new TemplateSaveError(
+    'Șablonul a fost modificat între timp de altcineva.',
+    409,
+    TEMPLATE_VERSION_CONFLICT,
+    template,
+  )
+}
+
+/**
+ * Salvează arborele trimis de editor, dacă `baseVersion` e versiunea actuală.
+ * Întoarce arborele salvat (cu noul `tree_version`). Aruncă `TemplateSaveError`
+ * (cu `code` la conflict sau la un element șters între timp); erorile Postgres
+ * (de exemplu numele ocupat, `template_name_taken`) trec mai departe, ca
+ * rutele să le traducă la fel ca înainte.
+ */
 export async function saveTemplateTree(
   supabase: SupabaseClient,
   templateId: string,
   input: SaveTreeInput,
-  options: { actorId: string; request: Request; templateSelect?: string },
+  options: { actorId: string; request: Request; baseVersion: number; templateSelect?: string },
 ) {
-  const { actorId, request } = options
+  const { actorId, request, baseVersion, templateSelect } = options
   const [current, slugRows] = await Promise.all([
     loadTemplateTree(supabase, templateId),
     supabase.from('template_phases').select('slug').eq('template_id', templateId).then(orThrow),
   ])
   if (!current) throw new TemplateSaveError('Template negăsit', 404)
+  if (current.tree_version !== baseVersion) throw await conflict(supabase, templateId, templateSelect)
 
+  const takenIds = await existingTemplateIds(supabase, idsOutsideTree(current, input))
   const planned = planTemplateSave(
     current,
     input,
     (slugRows.data ?? []).map((row: any) => row.slug),
     () => crypto.randomUUID(),
+    takenIds,
   )
-  if (!planned.ok) throw new TemplateSaveError(planned.error)
+  if (!planned.ok) throw new TemplateSaveError(planned.error, planned.code ? 409 : 400, planned.code)
   const plan = planned.plan
+  // Nimic de schimbat: versiunea rămâne, ca un alt editor deschis să nu
+  // primească un conflict fals, și nici eticheta de propagare nu se pune.
+  if (planIsEmpty(plan)) return loadTemplateTree(supabase, templateId, templateSelect)
   const templateName = plan.templateUpdate?.name ?? current.name
 
   const defaultConsultantIds = [...new Set([
@@ -99,13 +198,13 @@ export async function saveTemplateTree(
 
   // Documentele noi duplicate dintr-unul existent primesc propriile obiecte în
   // storage, ca ștergerea modelului de pe unul să nu-l rupă pe celălalt.
+  // Copierea rămâne înaintea tranzacției; dacă tranzacția eșuează, copiile se
+  // șterg (storage-ul nu intră în tranzacție).
   const createdPaths: string[] = []
-  const reusedPaths = [...new Set(plan.docInserts.flatMap(doc =>
-    doc.attachments.filter(item => item.id).map(item => item.storage_path)))]
-  const referenced = await findReferencedPaths(supabase, reusedPaths)
-  const insertedIds = { phases: [] as string[], activities: [] as string[], docs: [] as string[] }
-
   try {
+    const reusedPaths = [...new Set(plan.docInserts.flatMap(doc =>
+      doc.attachments.filter(item => item.id).map(item => item.storage_path)))]
+    const referenced = await findReferencedPaths(supabase, reusedPaths)
     await mapWithConcurrency(plan.docInserts, 4, async doc => {
       if (!doc.attachments.some(item => item.id && referenced.has(item.storage_path))) return
       const copied = await copyTemplateAttachments(supabase, doc.attachments, null, null, referenced, createdPaths)
@@ -121,69 +220,39 @@ export async function saveTemplateTree(
       })
     }
 
-    // Un insert per nivel; id-urile sunt fixate în plan, deci copiii își știu
-    // părintele fără să aștepte răspunsul.
-    if (plan.phaseInserts.length > 0) {
-      orThrow(await supabase.from('template_phases').insert(plan.phaseInserts.map(item => item.row)))
-      insertedIds.phases = plan.phaseInserts.map(item => item.row.id)
+    const { error } = await supabase.rpc('apply_template_save', {
+      p_template_id: templateId,
+      p_base_version: baseVersion,
+      p_actor: actorId,
+      p_plan: rpcPlan(plan),
+    })
+    if (error) throw error
+  } catch (error: any) {
+    if (createdPaths.length > 0) {
+      await supabase.storage.from(ATTACHMENT_BUCKET).remove(createdPaths).catch(() => undefined)
     }
-    if (plan.activityInserts.length > 0) {
-      orThrow(await supabase.from('template_activities').insert(plan.activityInserts.map(item => item.row)))
-      insertedIds.activities = plan.activityInserts.map(item => item.row.id)
+    if (error?.code === 'P0001' && error.message === TEMPLATE_VERSION_CONFLICT) {
+      throw await conflict(supabase, templateId, templateSelect)
     }
-    if (plan.docInserts.length > 0) {
-      orThrow(await supabase.from('template_document_requirements').insert(plan.docInserts.map(item => item.row)))
-      insertedIds.docs = plan.docInserts.map(item => item.row.id)
-      const rows = plan.docInserts.flatMap(doc => attachmentRows(doc.row.id, doc.attachments, actorId))
-      if (rows.length > 0) orThrow(await supabase.from('document_requirement_attachments').insert(rows))
+    if (error?.code === 'P0001' && error.message === 'template_not_found') {
+      throw new TemplateSaveError('Template negăsit', 404)
     }
-    // Check the name before changing existing children; failures clean up the new rows.
-    if (plan.templateUpdate) {
-      orThrow(await supabase.from('project_templates').update(plan.templateUpdate).eq('id', templateId))
+    // Consultantul a fost dezactivat între verificarea de mai sus și scriere.
+    if (error?.code === 'P0001' && error.message === 'INACTIVE_REFERENCE') {
+      throw new TemplateSaveError('Implicitele de atribuire trebuie să fie consultanți activi.', 409)
     }
-  } catch (error) {
-    // Rândurile noi se șterg de tot (cascada ia și copiii și atașamentele);
-    // nimic existent n-a fost atins încă.
-    await Promise.allSettled([
-      insertedIds.docs.length && supabase.from('template_document_requirements').delete().in('id', insertedIds.docs),
-      insertedIds.activities.length && supabase.from('template_activities').delete().in('id', insertedIds.activities),
-      insertedIds.phases.length && supabase.from('template_phases').delete().in('id', insertedIds.phases),
-      createdPaths.length && supabase.storage.from(ATTACHMENT_BUCKET).remove(createdPaths),
-    ])
+    // Un element nou cu același id, inserat între timp de altă cerere.
+    if (error?.code === '23505' && /_pkey"?$/.test(String(error.message ?? ''))) {
+      throw await conflict(supabase, templateId, templateSelect)
+    }
     throw error
   }
 
-  const updates = [
-    ...plan.phaseUpdates.map(item => ({ table: 'template_phases', id: item.id, update: item.update })),
-    ...plan.activityUpdates.map(item => ({ table: 'template_activities', id: item.id, update: item.update })),
-    ...plan.docUpdates.map(item => ({ table: 'template_document_requirements', id: item.id, update: item.update })),
-  ]
-  await mapWithConcurrency(updates, UPDATE_CONCURRENCY, async ({ table, id, update }) => {
-    orThrow(await supabase.from(table).update(update).eq('id', id))
-  })
-
-  const replacedAttachments = plan.docUpdates.filter(item => item.attachments !== undefined)
-  if (replacedAttachments.length > 0) {
-    orThrow(await supabase
-      .from('document_requirement_attachments')
-      .delete()
-      .in('template_document_requirement_id', replacedAttachments.map(item => item.id)))
-    const rows = replacedAttachments.flatMap(item => attachmentRows(item.id, item.attachments!, actorId))
-    if (rows.length > 0) orThrow(await supabase.from('document_requirement_attachments').insert(rows))
-  }
-
-  const removals: Array<[string, string[]]> = [
-    ['template_phases', plan.phaseRemovals.map(item => item.before.id)],
-    ['template_activities', plan.activityRemovals.map(item => item.before.id)],
-    ['template_document_requirements', plan.docRemovals.map(item => item.before.id)],
-  ]
-  await Promise.all(removals
-    .filter(([, ids]) => ids.length > 0)
-    .map(async ([table, ids]) => orThrow(await supabase.from(table).update({ is_active: false }).in('id', ids))))
-
+  // Auditul, după tranzacția reușită și în formatul de dinainte. O eroare de
+  // audit nu anulează salvarea (`logActions` nu aruncă).
   await logActions(auditEntries(plan, current, templateName, actorId, request))
 
-  return loadTemplateTree(supabase, templateId, options.templateSelect)
+  return loadTemplateTree(supabase, templateId, templateSelect)
 }
 
 function auditEntries(
