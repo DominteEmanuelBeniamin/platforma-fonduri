@@ -4,7 +4,8 @@ import { createClient } from '@supabase/supabase-js'
 import { requireAdmin } from '@/app/api/_utils/auth'
 import { loadTemplateTree } from '@/app/api/_utils/template-tree'
 import { mapWithConcurrency } from '@/lib/template-tree'
-import { buildProjectPreview } from '@/app/api/_utils/propagation-preview'
+import { buildProjectPreview, needsPropagation } from '@/app/api/_utils/propagation-preview'
+import { isProjectActive } from '@/lib/project-lifecycle'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -50,10 +51,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     )
     const eligible = projectPreviews.filter(project => project.eligible)
     const ineligible = projectPreviews.filter(project => !project.eligible)
+    const pending = projectPreviews.some((preview, index) =>
+      isProjectActive((projects ?? [])[index]) && needsPropagation(preview))
     let cleared = false
-    if (ineligible.length === 0 && eligible.every(project =>
-      project.totals.phases + project.totals.activities + project.totals.document_requests === 0
-    ) && template.unpropagated_changes_at) {
+    if (!pending && template.unpropagated_changes_at) {
       const { data, error } = await supabaseAdmin.from('project_templates')
         .update({ unpropagated_changes_at: null })
         .eq('id', templateId)

@@ -9,8 +9,7 @@ import { saveTemplateTree, TemplateSaveError, templateSaveErrorResponse } from '
 import { templateNameErrorResponse, templateNameRefusal } from '@/app/api/_utils/template-name'
 import { userLifecycleConflict } from '@/app/api/_utils/user-lifecycle'
 import { isDeadlineAnchor } from '@/lib/template-deadlines'
-import { buildProjectPreview } from '@/app/api/_utils/propagation-preview'
-import { mapWithConcurrency } from '@/lib/template-tree'
+import { isProjectActive } from '@/lib/project-lifecycle'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -31,21 +30,18 @@ export async function GET(req: NextRequest) {
     // Arborele vine într-un număr constant de cereri. GET-ul nu mai verifică
     // atașamentele în storage și nu mai scrie nimic: starea „lipsă” se
     // actualizează la upload și la propagare.
-    const templates = await loadTemplateTrees(supabaseAdmin, null, `${TEMPLATE_SELECT}, linked_projects:projects(id,title,lifecycle_status)`)
+    const templates = await loadTemplateTrees(supabaseAdmin, null, `${TEMPLATE_SELECT}, linked_projects:projects(lifecycle_status)`)
 
-    // O modificare nu are unde să fie propagată dacă șablonul nu este folosit.
-    // Păstrăm marcajul în baza de date, dar nu afișăm o avertizare falsă.
-    await mapWithConcurrency(templates, 3, async template => {
-      const projects = template.linked_projects ?? []
-      if (projects.length === 0) template.unpropagated_changes_at = null
-      else if (auth.profile.role === 'admin' && template.status === 'published' && !template.unpropagated_changes_at) {
-        const previews = await mapWithConcurrency(projects, 5, project => buildProjectPreview(supabaseAdmin, project, template))
-        if (previews.some(project => !project.eligible || Object.values(project.totals).some(value => Number(value) > 0))) {
-          template.unpropagated_changes_at = new Date().toISOString()
-        }
-      }
+    // Eticheta „Modificări neaplicate” o aprinde doar o schimbare a șablonului.
+    // Nu se deduce din diferențele față de proiecte: un nume schimbat sau o
+    // cerere ștearsă într-un proiect ar aprinde-o degeaba, iar propagarea ar
+    // anula tocmai modificarea aceea.
+    // Fără proiecte în lucru n-are unde să fie aplicată, deci nu se arată;
+    // marcajul rămâne în bază, pentru un proiect redeschis.
+    for (const template of templates) {
+      if (!(template.linked_projects ?? []).some(isProjectActive)) template.unpropagated_changes_at = null
       delete template.linked_projects
-    })
+    }
 
     return NextResponse.json({ templates })
   } catch (error: any) {

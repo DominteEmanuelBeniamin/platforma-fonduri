@@ -1136,9 +1136,11 @@ function AdminTemplatesContent() {
     const affectedEligible = (preview.eligible ?? []).filter(hasPropagationChanges)
     const ineligible = preview.ineligible ?? []
 
+    // Se stinge și când dialogul se deschide doar ca să arate proiectele încheiate.
+    if (previewData.cleared) setTemplates(current => current.map(template =>
+      template.id === templateId ? { ...template, unpropagated_changes_at: null } : template))
+
     if (affectedEligible.length === 0 && ineligible.length === 0) {
-      if (previewData.cleared) setTemplates(current => current.map(template =>
-        template.id === templateId ? { ...template, unpropagated_changes_at: null } : template))
       showToast('Nu există proiecte care necesită propagarea modificărilor.', 'info')
       return false
     }
