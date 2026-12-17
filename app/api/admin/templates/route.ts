@@ -8,6 +8,7 @@ import { isUuid } from '@/app/api/_utils/template-duplication'
 import { saveTemplateTree, TemplateSaveError, templateSaveErrorResponse } from '@/app/api/_utils/template-save'
 import { templateNameErrorResponse, templateNameRefusal } from '@/app/api/_utils/template-name'
 import { userLifecycleConflict } from '@/app/api/_utils/user-lifecycle'
+import { isDeadlineAnchor } from '@/lib/template-deadlines'
 import { isProjectActive } from '@/lib/project-lifecycle'
 
 const supabaseAdmin = createClient(
@@ -76,6 +77,10 @@ export async function POST(req: NextRequest) {
     if (!name || !slug) {
       return NextResponse.json({ error: 'Numele și slug-ul sunt obligatorii' }, { status: 400 })
     }
+    const deadlineAnchor = body.deadline_anchor ?? 'start'
+    if (!isDeadlineAnchor(deadlineAnchor)) {
+      return NextResponse.json({ error: 'Termenele se pot raporta doar la începutul proiectului sau la data-limită.' }, { status: 400 })
+    }
     if (id !== undefined && !isUuid(id)) {
       return NextResponse.json({ error: 'Identificatorul șablonului este invalid.' }, { status: 400 })
     }
@@ -120,6 +125,7 @@ export async function POST(req: NextRequest) {
         description: description || null,
         measure_id: measure_id || null,
         is_default: is_default || false,
+        deadline_anchor: deadlineAnchor,
         is_active: true,
         status: 'draft',
         created_by: auth.profile.id
@@ -131,7 +137,7 @@ export async function POST(req: NextRequest) {
     createdTemplateId = template.id
 
     const tree = Array.isArray(body.phases)
-      ? await saveTemplateTree(supabaseAdmin, template.id, { name, description, phases: body.phases }, {
+      ? await saveTemplateTree(supabaseAdmin, template.id, { name, description, deadline_anchor: deadlineAnchor, phases: body.phases }, {
           actorId: auth.profile.id,
           request: req,
           baseVersion: template.tree_version,
@@ -151,6 +157,7 @@ export async function POST(req: NextRequest) {
         description: template.description,
         measure_id: template.measure_id,
         is_default: template.is_default,
+        deadline_anchor: template.deadline_anchor,
       },
       description: `Creare sablon ${template.name}`,
       request: req,

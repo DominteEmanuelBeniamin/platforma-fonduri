@@ -8,6 +8,7 @@
  * direct cu `node --test`. Fără importuri cu alias.
  */
 
+import { isDeadlineAnchor, type DeadlineAnchor } from './template-deadlines.ts'
 import { templateFormDirty, type TemplateFormState } from './template-form.ts'
 
 export const LOCAL_DRAFT_PREFIX = 'bonie:sablon-ciorna:v1:'
@@ -45,6 +46,7 @@ export type DraftDoc = {
   description: string
   is_outgoing: boolean
   requirement_type: string
+  deadline_offset_days?: number | null
   templateAttachments: DraftAttachment[]
   templateFileName: string | null
   templateFileMissingAt?: string | null
@@ -57,6 +59,7 @@ export type DraftActivity = {
   id: string
   name: string
   default_consultant_id?: string
+  deadline_offset_days?: number | null
   document_requirements: DraftDoc[]
   duplication?: DraftDuplication
   sourceLocalId?: string
@@ -78,6 +81,8 @@ export type LocalDraft = {
   isNew: boolean
   name: string
   description: string
+  /** Ancora termenelor relative (#152); o copie scrisă înainte de ele are `start`. */
+  deadline_anchor: DeadlineAnchor
   phases: DraftPhase[]
   /** Versiunea arborelui de la care a pornit editarea (după Faza 2). */
   baseVersion: number | null
@@ -96,12 +101,14 @@ type EditorPhase = {
     id: string
     name: string
     default_consultant_id?: string
+    deadline_offset_days?: number | null
     document_requirements: Array<{
       id: string
       name: string
       description: string
       is_outgoing: boolean
       requirement_type: string
+      deadline_offset_days?: number | null
       templateAttachments: DraftAttachment[]
       templateFileName: string | null
       templateFileMissingAt?: string | null
@@ -126,6 +133,7 @@ export function buildLocalDraft(input: {
   isNew: boolean
   name: string
   description: string
+  deadline_anchor: DeadlineAnchor
   phases: readonly EditorPhase[]
   baseVersion?: number | null
   baseUpdatedAt?: string | null
@@ -137,6 +145,7 @@ export function buildLocalDraft(input: {
     isNew: input.isNew,
     name: input.name,
     description: input.description,
+    deadline_anchor: input.deadline_anchor,
     phases: input.phases.map(phase => ({
       id: phase.id,
       name: phase.name,
@@ -147,6 +156,7 @@ export function buildLocalDraft(input: {
         id: activity.id,
         name: activity.name,
         default_consultant_id: activity.default_consultant_id || '',
+        deadline_offset_days: activity.deadline_offset_days ?? null,
         ...(activity.duplication ? { duplication: activity.duplication } : {}),
         ...(activity.sourceLocalId ? { sourceLocalId: activity.sourceLocalId } : {}),
         document_requirements: activity.document_requirements.map(doc => ({
@@ -155,6 +165,7 @@ export function buildLocalDraft(input: {
           description: doc.description ?? '',
           is_outgoing: doc.is_outgoing === true,
           requirement_type: doc.requirement_type,
+          deadline_offset_days: doc.deadline_offset_days ?? null,
           templateAttachments: (doc.templateAttachments ?? []).map(attachment => ({ ...attachment })),
           // Numele vine din atașamente: un fișier neurcat nu mai există după restaurare.
           templateFileName: doc.templateAttachments?.[0]?.original_name
@@ -176,16 +187,19 @@ export function buildLocalDraft(input: {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 const isString = (value: unknown): value is string => typeof value === 'string'
+const isOptionalOffset = (value: unknown) => value === undefined || value === null || Number.isInteger(value)
 
 function validDoc(value: unknown): value is DraftDoc {
   return isRecord(value) && isString(value.id) && isString(value.name) && isString(value.description)
     && typeof value.is_outgoing === 'boolean' && isString(value.requirement_type)
+    && isOptionalOffset(value.deadline_offset_days)
     && Array.isArray(value.templateAttachments)
     && value.templateAttachments.every(item => isRecord(item) && isString(item.id) && isString(item.storage_path))
 }
 
 function validActivity(value: unknown): value is DraftActivity {
   return isRecord(value) && isString(value.id) && isString(value.name)
+    && isOptionalOffset(value.deadline_offset_days)
     && Array.isArray(value.document_requirements) && value.document_requirements.every(validDoc)
 }
 
@@ -214,13 +228,14 @@ export function parseLocalDraft(raw: string | null, templateId?: string): LocalD
   if (!Array.isArray(value.phases) || !value.phases.every(validPhase)) return null
   if (value.baseVersion !== null && typeof value.baseVersion !== 'number') return null
   if (value.baseUpdatedAt !== null && !isString(value.baseUpdatedAt)) return null
-  return value as LocalDraft
+  if (value.deadline_anchor !== undefined && !isDeadlineAnchor(value.deadline_anchor)) return null
+  return { ...value, deadline_anchor: value.deadline_anchor ?? 'start' } as LocalDraft
 }
 
 /** Copia diferă de ce e acum pe server (sau în editor)? Aceeași amprentă ca „modificări nesalvate”. */
 export function localDraftDiffers(draft: LocalDraft, current: TemplateFormState): boolean {
   return templateFormDirty(
-    { name: draft.name, description: draft.description, phases: draft.phases },
+    { name: draft.name, description: draft.description, deadline_anchor: draft.deadline_anchor, phases: draft.phases },
     current,
   )
 }

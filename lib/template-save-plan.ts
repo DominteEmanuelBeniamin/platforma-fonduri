@@ -7,6 +7,7 @@
 // auditul ei. Modulul e pur (fără I/O), ca să poată fi testat direct.
 
 import { normalizeRequirementType, requirementTypeToMandatory } from './requirement-type.ts'
+import { DEADLINE_OFFSET_MAX, isDeadlineAnchor, isDeadlineOffset } from './template-deadlines.ts'
 import {
   isUuid,
   parseTemplateDuplication,
@@ -30,6 +31,8 @@ export interface SaveDocInput {
   description?: string | null
   is_outgoing?: boolean
   requirement_type?: string | null
+  /** Zile față de ancora șablonului (#152); cheia absentă păstrează valoarea. */
+  deadline_offset_days?: number | null
   attachments?: SaveAttachmentInput[]
   duplication?: unknown
   source_local_id?: string
@@ -39,6 +42,8 @@ export interface SaveActivityInput {
   id: string
   name: string
   default_consultant_id?: string | null
+  /** Zile față de ancora șablonului (#152); cheia absentă păstrează valoarea. */
+  deadline_offset_days?: number | null
   duplication?: unknown
   source_local_id?: string
   document_requirements?: SaveDocInput[]
@@ -56,6 +61,8 @@ export interface SavePhaseInput {
 export interface SaveTreeInput {
   name: string
   description?: string | null
+  /** `start` sau `end` (#152); cheia absentă păstrează ancora. */
+  deadline_anchor?: string
   phases: SavePhaseInput[]
 }
 
@@ -164,6 +171,18 @@ function changedFields(before: any, next: Record<string, any>) {
   return update
 }
 
+const OFFSET_ERROR = `Termenul relativ se scrie în zile întregi, cel mult ${DEADLINE_OFFSET_MAX}.`
+
+/**
+ * Zilele trimise de editor. Un editor vechi nu trimite cheia: atunci valoarea
+ * din bază rămâne neatinsă la modificare, iar un element nou pornește fără.
+ */
+function offsetField(node: object): { ok: true; present: boolean; value: number | null } | { ok: false } {
+  if (!('deadline_offset_days' in node)) return { ok: true, present: false, value: null }
+  const value = (node as { deadline_offset_days?: unknown }).deadline_offset_days ?? null
+  return isDeadlineOffset(value) ? { ok: true, present: true, value } : { ok: false }
+}
+
 /**
  * @param current arborele activ din DB (forma din `assembleTemplateTrees`)
  * @param takenSlugs toate slug-urile de fază ale șablonului, inclusiv ale
@@ -201,9 +220,13 @@ export function planTemplateSave(
     docRemovals: [],
   }
 
+  if (input.deadline_anchor !== undefined && !isDeadlineAnchor(input.deadline_anchor)) {
+    return { ok: false, error: 'Termenele se pot raporta doar la începutul proiectului sau la data-limită.' }
+  }
   const templateUpdate = changedFields(current, {
     name: templateName,
     description: input.description?.trim() || null,
+    ...(input.deadline_anchor !== undefined ? { deadline_anchor: input.deadline_anchor } : {}),
   })
   if (Object.keys(templateUpdate).length > 0) plan.templateUpdate = templateUpdate
 
@@ -350,6 +373,9 @@ export function planTemplateSave(
       const activityName = activity.name?.trim()
       if (!activityName) return { ok: false, error: `O activitate din faza "${phaseName}" nu are nume.` }
       const consultantId = activity.default_consultant_id || null
+      const activityOffset = offsetField(activity)
+      if (!activityOffset.ok) return { ok: false, error: `Activitatea "${activityName}": ${OFFSET_ERROR}` }
+      const activityOffsetField = activityOffset.present ? { deadline_offset_days: activityOffset.value } : {}
 
       let activityId: string
       if (!localIds.has(activity.id)) {
@@ -363,6 +389,7 @@ export function planTemplateSave(
           name: activityName,
           order_index: aIdx + 1,
           default_consultant_id: consultantId,
+          ...activityOffsetField,
         })
         if (Object.keys(update).length > 0) {
           plan.activityUpdates.push({ id: activityId, before: existing.row, update, phaseName })
@@ -380,6 +407,7 @@ export function planTemplateSave(
             name: activityName,
             order_index: aIdx + 1,
             default_consultant_id: consultantId,
+            deadline_offset_days: activityOffset.value,
             is_active: true,
           },
         })
@@ -396,6 +424,10 @@ export function planTemplateSave(
         if (isOutgoing && attachments.length === 0) {
           return { ok: false, error: `Documentul "${docName}" e trimis clientului, deci trebuie să aibă un fișier atașat.` }
         }
+        const docOffset = offsetField(doc)
+        if (!docOffset.ok) return { ok: false, error: `Documentul "${docName}": ${OFFSET_ERROR}` }
+        // Documentele trimise clientului nu au termen în proiect.
+        const docOffsetValue = isOutgoing ? null : docOffset.value
         const fields = {
           name: docName,
           description: doc.description?.trim() || null,
@@ -403,6 +435,7 @@ export function planTemplateSave(
           requirement_type: requirementType,
           is_mandatory: requirementTypeToMandatory(requirementType),
           order_index: dIdx + 1,
+          ...(docOffset.present || isOutgoing ? { deadline_offset_days: docOffsetValue } : {}),
         }
 
         if (!localIds.has(doc.id)) {

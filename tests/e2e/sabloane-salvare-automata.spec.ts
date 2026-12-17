@@ -579,6 +579,75 @@ test('Faza 3: fiecare acțiune ajunge pe server fără „Salvează”; tastarea
   expect(puts.length).toBe(count)
 })
 
+// #152 peste #150: termenele relative trec prin aceeași salvare, prin copia
+// locală și prin funcția SQL care scrie o listă fixă de coloane.
+const anchorSelect = (page: Page) => page.getByTestId('ancora-termene')
+const offsetInput = (page: Page, activity: string) =>
+  page.getByRole('spinbutton', { name: new RegExp(`^Termenul pentru activitatea ${activity}: zile`) })
+async function deadlinesOf(templateId: string) {
+  const { data: template } = await service.from('project_templates').select('deadline_anchor').eq('id', templateId).single()
+  const { data: activities } = await service.from('template_activities')
+    .select('name, deadline_offset_days, phase:template_phases!inner(template_id)').eq('phase.template_id', templateId).order('name')
+  return { anchor: template!.deadline_anchor, offsets: (activities ?? []).map(a => [a.name, a.deadline_offset_days]) }
+}
+
+test('Faza 3 + #152: ancora și zilele se salvează singure și rămân după reîncărcare', async ({ page }) => {
+  test.setTimeout(120_000)
+  const name = `${PREFIX} termene`
+  const template = await createTemplate(name)
+  await login(page)
+  await openEditor(page, name)
+  const editor = new TemplateEditorPage(page)
+  // Doar ancora: nicio fază nu se schimbă, dar tot se salvează.
+  await anchorSelect(page).selectOption('end')
+  await editor.waitForSaved()
+  expect(await deadlinesOf(template.id)).toEqual({ anchor: 'end', offsets: [['Activitate A', null], ['Activitate B', null]] })
+
+  await expandEditor(page)
+  await offsetInput(page, 'Activitate A').fill('30')
+  await editor.waitForSaved()
+  expect(await deadlinesOf(template.id)).toEqual({ anchor: 'end', offsets: [['Activitate A', -30], ['Activitate B', null]] })
+
+  // Schimbarea ancorei întoarce semnul zilelor, în aceeași salvare.
+  await anchorSelect(page).selectOption('start')
+  await editor.waitForSaved()
+  expect(await deadlinesOf(template.id)).toEqual({ anchor: 'start', offsets: [['Activitate A', 30], ['Activitate B', null]] })
+
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await openEditor(page, name)
+  await expandEditor(page)
+  await expect(anchorSelect(page)).toHaveValue('start')
+  await expect(offsetInput(page, 'Activitate A')).toHaveValue('30')
+})
+
+test('Faza 1 + #152: copia locală readuce ancora și zilele; „Salvează modificările” le scrie', async ({ page }) => {
+  test.setTimeout(120_000)
+  const name = `${PREFIX} termene copie`
+  const template = await createTemplate(name, { publish: true })
+  await login(page)
+  await openEditor(page, name)
+  await anchorSelect(page).selectOption('end')
+  await expandEditor(page)
+  await offsetInput(page, 'Activitate B').fill('12')
+  await expect.poll(() => localDraftKeys(page), { timeout: 10_000 }).toHaveLength(1)
+  await page.waitForTimeout(1200)
+
+  page.once('dialog', dialog => void dialog.accept())
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await openEditor(page, name)
+  await expect(anchorSelect(page)).toHaveValue('start')
+  await page.getByRole('button', { name: 'Restaurează', exact: true }).click()
+  await expect(anchorSelect(page)).toHaveValue('end')
+  await expandEditor(page)
+  await expect(offsetInput(page, 'Activitate B')).toHaveValue('12')
+  expect(await deadlinesOf(template.id)).toEqual({ anchor: 'start', offsets: [['Activitate A', null], ['Activitate B', null]] })
+
+  const saved = page.waitForResponse(res => res.url().endsWith(`/api/admin/templates/${template.id}/tree`) && res.request().method() === 'PUT')
+  await page.getByRole('button', { name: 'Salvează modificările' }).click()
+  expect((await saved).ok()).toBe(true)
+  expect(await deadlinesOf(template.id)).toEqual({ anchor: 'end', offsets: [['Activitate A', null], ['Activitate B', -12]] })
+})
+
 test('Faza 3: fără rețea, statusul spune asta; la revenire, totul pleacă într-o cerere', async ({ page, context }) => {
   test.setTimeout(90_000)
   const name = `${PREFIX} offline`

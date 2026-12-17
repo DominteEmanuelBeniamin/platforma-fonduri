@@ -34,6 +34,7 @@ import RequestFormDialog from './document-requests/RequestFormDialog'
 import ClientUploadDialog from './document-requests/ClientUploadDialog'
 import { buildPreviewPageUrl, isPreviewableFile, openInNewTab, downloadUrl } from '@/lib/file-preview'
 import { publishBlockers } from '@/lib/publish-rules'
+import { clientHiddenReason } from '@/lib/client-visibility'
 import {
   getFileExtension,
   validateUploadFile,
@@ -45,7 +46,8 @@ import { isRequestFinal, mergeVisibleOrder } from '@/lib/completion'
 import { countLabel } from '@/lib/count-label'
 import HiddenFinalRow from './HiddenFinalRow'
 import { CELL, DeadlineCell, StatusCell, formatShortDate } from './project-table/cells'
-import { activityColumnsTemplate } from './project-table/TableGroup'
+import { HeaderRow, activityColumnsTemplate } from './project-table/TableGroup'
+import { GroupCheckbox, RowCheckbox, useSelection } from './project-table/selection'
 import { closedRequestClientNote, displayedRequestStatus, requestStatusInfo, type RequestStatus } from '@/lib/request-status'
 import { PROJECT_CLOSED_CLIENT_NOTE } from '@/lib/project-lifecycle'
 
@@ -205,6 +207,11 @@ interface DocumentRequestsProps {
    * lista completă rămâne pentru reordonare, contoare și fișa deschisă.
    */
   hiddenRequestIds?: ReadonlySet<string>
+  /**
+   * Filtrul „Doar ce nu vede clientul” (#152): rânduri scoase din listă, fără
+   * să fie numărate ca finalizate ascunse.
+   */
+  filteredRequestIds?: ReadonlySet<string> | null
   /** Arată cererile ascunse din lista asta. */
   onRevealRequests?: (ids: string[]) => void
   /** Proiectul e încheiat: lista se poate doar citi, de oricine (8 octombrie 2026). */
@@ -245,6 +252,7 @@ export default function DocumentRequests({
   autoOpenRequestId,
   canCloseRequests = false,
   hiddenRequestIds,
+  filteredRequestIds,
   onRevealRequests,
   readOnly = false,
   prepareReopen = false,
@@ -344,6 +352,24 @@ export default function DocumentRequests({
     return phaseVisibility === 'published' && activityVisibility === 'published'
   }
 
+  // Motivul pentru ochiul tăiat (#152), din aceeași regulă ca serverul. Datele
+  // părinților vin din join-ul cererii; sub o activitate deschisă, din props.
+  const requestHiddenReason = (request: DocumentRequest) => clientHiddenReason({
+    ...request,
+    activity: request.activity_id
+      ? {
+          ...request.activity,
+          name: request.activity?.name ?? activityName,
+          visibility: request.activity?.visibility ?? parentActivityVisibility,
+          phase: {
+            ...request.activity?.phase,
+            name: request.activity?.phase?.name ?? parentPhaseName,
+            visibility: request.activity?.phase?.visibility ?? parentPhaseVisibility,
+          },
+        }
+      : null,
+  }, 'document')
+
   const publishRequest = async (requestId: string) => {
     const copy = getPublishRequestCopy(requestId)
     if (!await confirm({
@@ -435,15 +461,28 @@ export default function DocumentRequests({
   // Echipa vede tot, dar într-un proiect încheiat nu mai adaugă, nu mai
   // modifică și nu mai reordonează nimic; clientul nu mai încarcă.
   const canChange = isAdminOrConsultant && !readOnly
+  // Selecția în bloc (#152): doar cu providerul din pagina proiectului.
+  const selection = useSelection()
+  const selectable = canChange && !!selection
+  const selectList = activityId ?? (section === 'sent' ? 'sent' : 'general')
 
   // Cererile de afișat: fără cele finalizate ascunse (#109). `requests` rămâne
   // lista completă — din ea se trimite ordinea, ca cele ascunse să-și păstreze
   // locul (`mergeVisibleOrder`).
   const visibleRequests = useMemo(
-    () => (hiddenRequestIds ? requests.filter(r => !hiddenRequestIds.has(r.id)) : requests),
-    [requests, hiddenRequestIds],
+    () => (hiddenRequestIds || filteredRequestIds
+      ? requests.filter(r => !hiddenRequestIds?.has(r.id) && !filteredRequestIds?.has(r.id))
+      : requests),
+    [requests, hiddenRequestIds, filteredRequestIds],
   )
-  const hiddenHere = requests.length - visibleRequests.length
+  const hiddenHere = hiddenRequestIds
+    ? requests.filter(r => hiddenRequestIds.has(r.id) && !filteredRequestIds?.has(r.id)).length
+    : 0
+  // Documentele trimise la vedere: fără cele scoase de filtru.
+  const shownOutgoingDocs = useMemo(
+    () => (filteredRequestIds ? outgoingDocs.filter((doc: DocumentRequest) => !filteredRequestIds.has(doc.id)) : outgoingDocs),
+    [outgoingDocs, filteredRequestIds],
+  )
 
   // Drag & drop reorder — override temporar peste ordinea din API până la refresh
   const [draggedReqId, setDraggedReqId] = useState<string | null>(null)
@@ -940,11 +979,17 @@ export default function DocumentRequests({
   // Aceleași coloane ca rândurile de activitate, cu aceleași nume, ca Status, Documente,
   // Termen și Vizibil să stea unele sub altele (feedback-ul lui Sandu, 22
   // octombrie). Numele cererii ia locul „Activitate” + „Responsabil”.
-  const requestColumns = activityColumnsTemplate({ visibility: isAdminOrConsultant, actions: canChange })
+  const requestColumns = activityColumnsTemplate({ visibility: isAdminOrConsultant, actions: canChange, select: selectable })
+  // Căsuța din antet bifează cererile la vedere (trec de filtre), nu pe cele ascunse.
+  const requestKeys = displayRequests.map(r => `request:${r.id}`)
+  const sentKeys = shownOutgoingDocs.map((doc: DocumentRequest) => `request:${doc.id}`)
+  // Ramurile pleacă de sub săgeata activității, care se mută cu coloana căsuțelor.
+  const treeLeft = selectable ? '@min-[50rem]:left-[calc(var(--table-select-col)+1.3rem)]' : '@min-[50rem]:left-[1.3rem]'
 
   // Grila documentelor trimise: Document, Fișiere, Trimis la, Vizibil
   // clientului (echipa), „⋯” (cine poate modifica).
   const sentColumns = [
+    selectable && 'var(--table-select-col)',
     'minmax(10rem,1fr)',
     'minmax(8rem,16rem)',
     '5.75rem',
@@ -1028,27 +1073,42 @@ export default function DocumentRequests({
           // Documentele trimise, pe aceeași grilă cu tabelul și cu muchie
           // neutră: verdele e semnalul „gata”, nu decor (S-20, Z-05).
           <div style={{ '--sent-cols': sentColumns } as CSSProperties}>
-            {outgoingDocs.length === 0 ? (
+            {shownOutgoingDocs.length === 0 ? (
               <p className="px-3 py-3 text-sm text-ink-soft">
-                {isClient ? 'Niciun document publicat de consultant încă.' : canChange ? 'Niciun document trimis încă. Trimite-le cu „Trimite documente”, sus.' : 'Niciun document trimis încă.'}
+                {outgoingDocs.length > 0 ? 'Clientul vede toate documentele trimise.' : isClient ? 'Niciun document publicat de consultant încă.' : canChange ? 'Niciun document trimis încă. Trimite-le cu „Trimite documente”, sus.' : 'Niciun document trimis încă.'}
               </p>
             ) : (
               <>
-                <div aria-hidden="true" className="hidden h-8 border-b border-rule text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--sent-cols)">
+                <HeaderRow
+                  className="grid-cols-(--sent-cols) border-b border-rule"
+                  select={selectable ? <GroupCheckbox keys={sentKeys} label="Selectează toate documentele trimise clientului" /> : undefined}
+                >
                   <span className="flex items-center pl-3">Document</span>
                   <span className="flex items-center px-2">Fișiere</span>
                   <span className="flex items-center justify-center">Trimis la</span>
                   {isAdminOrConsultant && <span className="flex items-center justify-center">Vizibil clientului</span>}
                   {canChange && <span />}
-                </div>
-                {outgoingDocs.map((doc: DocumentRequest) => (
+                </HeaderRow>
+                {shownOutgoingDocs.map((doc: DocumentRequest) => (
                   <div
                     key={doc.id}
                     id={`request-${doc.id}`}
                     onClick={() => setSelectedOutgoingDoc(doc)}
-                    className="group scroll-mt-24 cursor-pointer border-b border-rule/70 transition-colors duration-[120ms] hover:bg-paper/60 md:scroll-mt-48"
+                    data-state={selectable && selection.isSelected(`request:${doc.id}`) ? 'selected' : undefined}
+                    className={`group scroll-mt-24 cursor-pointer border-b border-rule/70 transition-colors duration-[120ms] md:scroll-mt-48 ${
+                      selectable && selection.isSelected(`request:${doc.id}`) ? 'bg-[var(--sg-accent-soft)]' : 'hover:bg-paper/60'
+                    }`}
                   >
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 px-3 py-2 @min-[50rem]:grid-cols-(--sent-cols) @min-[50rem]:gap-0 @min-[50rem]:p-0">
+                    <div className={`grid gap-x-2 gap-y-1 px-3 py-2 @min-[50rem]:grid-cols-(--sent-cols) @min-[50rem]:gap-0 @min-[50rem]:p-0 ${selectable ? 'grid-cols-[auto_minmax(0,1fr)_auto]' : 'grid-cols-[minmax(0,1fr)_auto]'}`}>
+                      {selectable && (
+                        <RowCheckbox
+                          selectKey={`request:${doc.id}`}
+                          list="sent"
+                          label={`Selectează documentul ${doc.name}`}
+                          hover="plain"
+                          className="row-start-1 @min-[50rem]:row-start-auto"
+                        />
+                      )}
                       <div className="flex min-w-0 items-center gap-2 @min-[50rem]:py-1.5 @min-[50rem]:pl-3 @min-[50rem]:pr-2">
                         <FileText className="h-4 w-4 shrink-0 text-ink-faint" aria-hidden="true" />
                         <button
@@ -1060,7 +1120,7 @@ export default function DocumentRequests({
                           {doc.name}
                         </button>
                       </div>
-                      <div className="col-span-2 row-start-2 flex flex-wrap items-center gap-x-3 gap-y-1 pl-6 text-xs text-ink-soft @min-[50rem]:contents">
+                      <div className={`row-start-2 flex flex-wrap items-center gap-x-3 gap-y-1 pl-6 text-xs text-ink-soft @min-[50rem]:contents ${selectable ? 'col-span-2 col-start-2' : 'col-span-2'}`}>
                         <span className="min-w-0 truncate @min-[50rem]:flex @min-[50rem]:min-h-11 @min-[50rem]:items-center @min-[50rem]:px-2">
                           {getRequestAttachments(doc).map(attachment => attachment.original_name || attachment.storage_path.split('/').pop() || 'document').join(', ')}
                         </span>
@@ -1074,6 +1134,8 @@ export default function DocumentRequests({
                               canPublish={canChange}
                               showPublishedStatus
                               onPublish={() => publishRequest(doc.id)}
+                              clientVisible={isRequestClientVisible(doc)}
+                              hiddenBecause={requestHiddenReason(doc)}
                               compact
                               size="sm"
                             />
@@ -1082,7 +1144,7 @@ export default function DocumentRequests({
                       </div>
                       {canChange && (
                         <div
-                          className={`col-start-2 row-start-1 flex items-start justify-center transition-opacity duration-[120ms] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[data-open=true]]:opacity-100 @min-[50rem]:col-start-auto @min-[50rem]:row-start-auto ${CELL}`}
+                          className={`${selectable ? 'col-start-3' : 'col-start-2'} row-start-1 flex items-start justify-center transition-opacity duration-[120ms] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[data-open=true]]:opacity-100 @min-[50rem]:col-start-auto @min-[50rem]:row-start-auto ${CELL}`}
                           onClick={e => e.stopPropagation()}
                         >
                           <RowActionsMenu
@@ -1114,9 +1176,10 @@ export default function DocumentRequests({
                 coloane, un singur antet. Doar „Cereri generale”, fără rând de
                 activitate deasupra, are antetul lui — doar pe coloane. */}
             {!activityId && (
-              <div
-                aria-hidden="true"
-                className="hidden h-7 border-b border-rule/70 text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--req-cols)"
+              <HeaderRow
+                height="h-7"
+                className="grid-cols-(--req-cols) border-b border-rule/70"
+                select={selectable ? <GroupCheckbox keys={requestKeys} label="Selectează toate cererile generale" /> : undefined}
               >
                 <span className="col-span-2 flex items-center pl-6">Cerere</span>
                 <span className="flex items-center justify-center">Status</span>
@@ -1124,6 +1187,15 @@ export default function DocumentRequests({
                 <span className="flex items-center justify-center">Termen</span>
                 {isAdminOrConsultant && <span className="flex items-center justify-center">Vizibil clientului</span>}
                 {canChange && <span />}
+              </HeaderRow>
+            )}
+            {/* Sub o activitate n-are antet; căsuța cererilor ei stă pe un rând
+                subțire, deasupra lor, pe ambele forme ale tabelului (#152). */}
+            {activityId && selectable && displayRequests.length > 0 && (
+              <div className="relative flex min-h-8 items-center gap-2 px-1 text-[11px] font-medium text-ink-faint @min-[50rem]:grid @min-[50rem]:grid-cols-(--req-cols) @min-[50rem]:gap-0 @min-[50rem]:p-0">
+                <span aria-hidden="true" className={`pointer-events-none absolute inset-y-0 -left-2 border-l ${treeLeft}`} style={TREE_LINE} />
+                <GroupCheckbox keys={requestKeys} label={`Selectează toate cererile activității ${activityName ?? ''}`.trim()} />
+                <span aria-hidden="true" className="@min-[50rem]:col-span-2 @min-[50rem]:pl-9">Cererile activității</span>
               </div>
             )}
             {displayRequests.map((req, index) => {
@@ -1143,19 +1215,29 @@ export default function DocumentRequests({
                   key={req.id}
                   id={`request-${req.id}`}
                   onDragOver={e => handleReqDragOver(e, req.id)}
-                  className={`group relative scroll-mt-24 cursor-pointer border-b border-rule/70 transition-colors duration-[120ms] hover:bg-paper/60 md:scroll-mt-48 ${
+                  data-state={selectable && selection.isSelected(`request:${req.id}`) ? 'selected' : undefined}
+                  className={`group relative scroll-mt-24 cursor-pointer border-b border-rule/70 transition-colors duration-[120ms] md:scroll-mt-48 ${
                     draggedReqId === req.id ? 'opacity-50' : ''
-                  }`}
+                  } ${selectable && selection.isSelected(`request:${req.id}`) ? 'bg-[var(--sg-accent-soft)]' : 'hover:bg-paper/60'}`}
                   onClick={() => setSelectedRequest(req)}
                 >
                   {/* Sub o activitate, cererile atârnă de ea ca ramuri: trunchiul
                       coboară până la ultima, care se termină într-un cot. */}
                   {activityId && !isLast && (
-                    <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 -left-2 border-l @min-[50rem]:left-[1.3rem]" style={TREE_LINE} />
+                    <span aria-hidden="true" className={`pointer-events-none absolute inset-y-0 -left-2 border-l ${treeLeft}`} style={TREE_LINE} />
                   )}
-                  <div className="relative grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1.5 px-1 py-2 @min-[50rem]:grid-cols-(--req-cols) @min-[50rem]:gap-0 @min-[50rem]:p-0">
+                  <div className={`relative grid gap-x-2 gap-y-1.5 px-1 py-2 @min-[50rem]:grid-cols-(--req-cols) @min-[50rem]:gap-0 @min-[50rem]:p-0 ${selectable ? 'grid-cols-[auto_minmax(0,1fr)_auto]' : 'grid-cols-[minmax(0,1fr)_auto]'}`}>
                     {activityId && (
-                      <span aria-hidden="true" className="pointer-events-none absolute -left-2 top-0 h-[1.15rem] w-2.5 rounded-bl-[6px] border-b border-l @min-[50rem]:left-[1.3rem] @min-[50rem]:h-1/2 @min-[50rem]:w-3" style={TREE_LINE} />
+                      <span aria-hidden="true" className={`pointer-events-none absolute -left-2 top-0 h-[1.15rem] w-2.5 rounded-bl-[6px] border-b border-l @min-[50rem]:h-1/2 @min-[50rem]:w-3 ${treeLeft}`} style={TREE_LINE} />
+                    )}
+                    {selectable && (
+                      <RowCheckbox
+                        selectKey={`request:${req.id}`}
+                        list={selectList}
+                        label={`Selectează cererea ${req.name}`}
+                        hover="plain"
+                        className="row-start-1 self-start @min-[50rem]:row-start-auto @min-[50rem]:self-center"
+                      />
                     )}
                     {/* Cerere */}
                     <div className={`flex min-w-0 items-start gap-1.5 @min-[50rem]:col-span-2 @min-[50rem]:items-center @min-[50rem]:py-1.5 @min-[50rem]:pr-2 ${activityId ? '@min-[50rem]:pl-9' : '@min-[50rem]:pl-1'}`}>
@@ -1180,7 +1262,7 @@ export default function DocumentRequests({
                     </div>
 
                     {/* Pe fișă, celulele curg sub nume; pe coloane, își iau locul. */}
-                    <div className="col-span-2 row-start-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-6 @min-[50rem]:contents">
+                    <div className={`row-start-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-6 @min-[50rem]:contents ${selectable ? 'col-span-2 col-start-2' : 'col-span-2'}`}>
                       <div className={CELL}>
                         <StatusCell tone={statusInfo.tone} label={statusLabel(req)} hint={rejectionHint} />
                       </div>
@@ -1218,6 +1300,8 @@ export default function DocumentRequests({
                             showPublishedStatus={isAdminOrConsultant}
                             onPublish={() => publishRequest(req.id)}
                             blockers={requestBlockers(req)}
+                            clientVisible={isRequestClientVisible(req)}
+                            hiddenBecause={requestHiddenReason(req)}
                             compact
                             size="sm"
                           />
@@ -1227,7 +1311,7 @@ export default function DocumentRequests({
 
                     {canChange && (
                       <div
-                        className={`col-start-2 row-start-1 flex items-start justify-center gap-0.5 transition-opacity duration-[120ms] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[data-open=true]]:opacity-100 @min-[50rem]:col-start-auto @min-[50rem]:row-start-auto ${CELL}`}
+                        className={`${selectable ? 'col-start-3' : 'col-start-2'} row-start-1 flex items-start justify-center gap-0.5 transition-opacity duration-[120ms] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[data-open=true]]:opacity-100 @min-[50rem]:col-start-auto @min-[50rem]:row-start-auto ${CELL}`}
                         onClick={e => e.stopPropagation()}
                       >
                         {/* Toate acțiunile cererii sub „⋯”, ca la activități (S-12). O

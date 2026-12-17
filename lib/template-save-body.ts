@@ -10,6 +10,8 @@
  * Fără importuri cu alias: testele (`node --test`) îl încarcă direct.
  */
 
+import type { DeadlineAnchor } from './template-deadlines.ts'
+
 type Duplication = Record<string, unknown>
 
 type AttachmentLike = {
@@ -29,6 +31,7 @@ type DocLike = {
   description?: string | null
   is_outgoing?: boolean
   requirement_type: string
+  deadline_offset_days?: number | null
   templateAttachments?: readonly AttachmentLike[]
   templateFileRemoved?: boolean
   duplication?: Duplication
@@ -39,6 +42,7 @@ type ActivityLike = {
   id: string
   name: string
   default_consultant_id?: string | null
+  deadline_offset_days?: number | null
   document_requirements: readonly DocLike[]
   duplication?: Duplication
   sourceLocalId?: string
@@ -56,6 +60,8 @@ type PhaseLike = {
 export type TemplateSaveBody = {
   name: string
   description: string | null
+  /** De la ce dată se socotesc termenele relative (#152). */
+  deadline_anchor: DeadlineAnchor
   phases: Array<{
     id: string
     name: string
@@ -66,6 +72,7 @@ export type TemplateSaveBody = {
       id: string
       name: string
       default_consultant_id: string | null
+      deadline_offset_days: number | null
       duplication?: Duplication
       source_local_id?: string
       document_requirements: Array<{
@@ -74,6 +81,7 @@ export type TemplateSaveBody = {
         description: string | null
         is_outgoing?: boolean
         requirement_type: string
+        deadline_offset_days: number | null
         attachments: AttachmentLike[]
         duplication?: Duplication
         source_local_id?: string
@@ -85,11 +93,13 @@ export type TemplateSaveBody = {
 export function buildTemplateSaveBody(form: {
   name: string
   description: string
+  deadline_anchor: DeadlineAnchor
   phases: readonly PhaseLike[]
 }): TemplateSaveBody {
   return {
     name: form.name.trim(),
     description: form.description.trim() || null,
+    deadline_anchor: form.deadline_anchor,
     phases: form.phases.map(phase => ({
       id: phase.id,
       name: phase.name,
@@ -100,6 +110,7 @@ export function buildTemplateSaveBody(form: {
         id: activity.id,
         name: activity.name,
         default_consultant_id: activity.default_consultant_id || null,
+        deadline_offset_days: activity.deadline_offset_days ?? null,
         duplication: activity.duplication,
         source_local_id: activity.sourceLocalId,
         document_requirements: activity.document_requirements.map(doc => ({
@@ -108,6 +119,8 @@ export function buildTemplateSaveBody(form: {
           description: doc.description || null,
           is_outgoing: doc.is_outgoing,
           requirement_type: doc.is_outgoing ? 'optional' : doc.requirement_type,
+          // Documentele trimise clientului nu au termen în proiect (#152).
+          deadline_offset_days: doc.is_outgoing ? null : doc.deadline_offset_days ?? null,
           // Fișierele se urcă în storage la atașare (D9): în corp intră doar
           // atașamentele urcate deja.
           attachments: doc.templateFileRemoved ? [] : [...(doc.templateAttachments ?? [])],
@@ -124,7 +137,7 @@ export function saveBodyKey(body: TemplateSaveBody): string {
   return JSON.stringify(body)
 }
 
-/** Doar structura (fazele): dacă e la fel, s-au schimbat doar numele sau descrierea. */
+/** Doar structura (ancora termenelor și fazele): dacă e la fel, s-au schimbat doar numele sau descrierea. */
 export function saveBodyStructureKey(body: TemplateSaveBody): string {
-  return JSON.stringify(body.phases)
+  return JSON.stringify([body.deadline_anchor, body.phases])
 }
