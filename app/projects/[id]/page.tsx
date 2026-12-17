@@ -1617,7 +1617,8 @@ function ProjectDetailsContent() {
       !hidden.requests.has(request.id) && !visibilityFilter?.requests.has(request.id))
     .map(request => `request:${request.id}`), [allDocRequests, hidden, visibilityFilter])
   const sentRequestKeys = useMemo(() => (allDocRequests as any[])
-    .filter(request => !request.deleted_at && request.is_outgoing && !visibilityFilter?.requests.has(request.id))
+    .filter(request => !request.deleted_at && request.is_outgoing && !(request.activity?.id ?? request.activity_id) &&
+      !visibilityFilter?.requests.has(request.id))
     .map(request => `request:${request.id}`), [allDocRequests, visibilityFilter])
 
   /** Ce arde în fiecare fază, pentru panoul de faze. Clientul vede doar ce ține
