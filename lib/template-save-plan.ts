@@ -7,8 +7,9 @@
 // auditul ei. Modulul e pur (fără I/O), ca să poată fi testat direct.
 
 import { normalizeRequirementType, requirementTypeToMandatory } from './requirement-type.ts'
+import { DEADLINE_OFFSET_MAX, isDeadlineAnchor, isDeadlineOffset } from './template-deadlines.ts'
 import {
-  isPersistentTemplateId,
+  isUuid,
   parseTemplateDuplication,
   type TemplateDuplication,
   type TemplateDuplicationEntity,
@@ -30,6 +31,8 @@ export interface SaveDocInput {
   description?: string | null
   is_outgoing?: boolean
   requirement_type?: string | null
+  /** Zile față de ancora șablonului (#152); cheia absentă păstrează valoarea. */
+  deadline_offset_days?: number | null
   attachments?: SaveAttachmentInput[]
   duplication?: unknown
   source_local_id?: string
@@ -39,6 +42,8 @@ export interface SaveActivityInput {
   id: string
   name: string
   default_consultant_id?: string | null
+  /** Zile față de ancora șablonului (#152); cheia absentă păstrează valoarea. */
+  deadline_offset_days?: number | null
   duplication?: unknown
   source_local_id?: string
   document_requirements?: SaveDocInput[]
@@ -56,6 +61,8 @@ export interface SavePhaseInput {
 export interface SaveTreeInput {
   name: string
   description?: string | null
+  /** `start` sau `end` (#152); cheia absentă păstrează ancora. */
+  deadline_anchor?: string
   phases: SavePhaseInput[]
 }
 
@@ -83,7 +90,41 @@ export interface SavePlan {
   docRemovals: Removal[]
 }
 
-export type SavePlanResult = { ok: true; plan: SavePlan } | { ok: false; error: string }
+export type SavePlanResult = { ok: true; plan: SavePlan } | { ok: false; error: string; code?: string }
+
+/** Un element trimis de editor a fost scos între timp (sau e al altui șablon). */
+export const TEMPLATE_ITEM_GONE = 'template_item_gone'
+const ITEM_GONE_MESSAGE = 'Un element a fost șters între timp. Reîncarcă șablonul.'
+
+/**
+ * Id-urile din cerere care nu sunt în arborele activ: elementele noi (UUID
+ * din browser) și sursele duplicărilor. Serverul verifică doar pentru ele
+ * dacă există deja în tabelele de șablon (`takenIds`).
+ */
+export function idsOutsideTree(current: any, input: SaveTreeInput): string[] {
+  const inTree = new Set<string>()
+  for (const phase of current.phases ?? []) {
+    inTree.add(phase.id)
+    for (const activity of phase.activities ?? []) {
+      inTree.add(activity.id)
+      for (const doc of activity.document_requirements ?? []) inTree.add(doc.id)
+    }
+  }
+  const ids = new Set<string>()
+  const visit = (node: { id?: unknown; duplication?: unknown }) => {
+    if (isUuid(node?.id) && !inTree.has(node.id)) ids.add(node.id)
+    const source = (node?.duplication as { source_id?: unknown } | undefined)?.source_id
+    if (isUuid(source) && !inTree.has(source)) ids.add(source)
+  }
+  for (const phase of Array.isArray(input?.phases) ? input.phases : []) {
+    visit(phase)
+    for (const activity of phase?.activities ?? []) {
+      visit(activity)
+      for (const doc of activity?.document_requirements ?? []) visit(doc)
+    }
+  }
+  return [...ids]
+}
 
 export function slugify(text: string) {
   return text
@@ -130,18 +171,36 @@ function changedFields(before: any, next: Record<string, any>) {
   return update
 }
 
+const OFFSET_ERROR = `Termenul relativ se scrie în zile întregi, cel mult ${DEADLINE_OFFSET_MAX}.`
+
+/**
+ * Zilele trimise de editor. Un editor vechi nu trimite cheia: atunci valoarea
+ * din bază rămâne neatinsă la modificare, iar un element nou pornește fără.
+ */
+function offsetField(node: object): { ok: true; present: boolean; value: number | null } | { ok: false } {
+  if (!('deadline_offset_days' in node)) return { ok: true, present: false, value: null }
+  const value = (node as { deadline_offset_days?: unknown }).deadline_offset_days ?? null
+  return isDeadlineOffset(value) ? { ok: true, present: true, value } : { ok: false }
+}
+
 /**
  * @param current arborele activ din DB (forma din `assembleTemplateTrees`)
  * @param takenSlugs toate slug-urile de fază ale șablonului, inclusiv ale
  *   fazelor scoase: unicitatea (template_id, slug) le include și pe ele
  * @param newId generatorul de UUID pentru rândurile noi; id-urile se stabilesc
  *   dinainte, ca fiecare nivel să intre într-un singur insert
+ * @param takenIds id-uri din cerere care există deja în tabelele de șablon,
+ *   dar nu în arborele activ (rânduri scoase sau ale altui șablon). Un UUID
+ *   din browser care nu e nici în arbore, nici aici, e un element nou și se
+ *   inserează cu acel id: o cerere repetată după succes nu dublează nimic,
+ *   fiindcă a doua oară elementul e deja în arbore (#150, D4).
  */
 export function planTemplateSave(
   current: any,
   input: SaveTreeInput,
   takenSlugs: Iterable<string>,
   newId: () => string,
+  takenIds: ReadonlySet<string> = new Set(),
 ): SavePlanResult {
   const templateId = current.id
   const templateName = input.name?.trim()
@@ -161,9 +220,13 @@ export function planTemplateSave(
     docRemovals: [],
   }
 
+  if (input.deadline_anchor !== undefined && !isDeadlineAnchor(input.deadline_anchor)) {
+    return { ok: false, error: 'Termenele se pot raporta doar la începutul proiectului sau la data-limită.' }
+  }
   const templateUpdate = changedFields(current, {
     name: templateName,
     description: input.description?.trim() || null,
+    ...(input.deadline_anchor !== undefined ? { deadline_anchor: input.deadline_anchor } : {}),
   })
   if (Object.keys(templateUpdate).length > 0) plan.templateUpdate = templateUpdate
 
@@ -181,16 +244,36 @@ export function planTemplateSave(
     }
   }
 
-  // Id-urile locale (din editor) primesc aici UUID-ul final. O duplicare
-  // dintr-un element nou salvat în aceeași cerere devine astfel persistentă.
+  // Elementele noi primesc aici id-ul final: un UUID din browser rămâne al
+  // lui, iar un id vechi, non-UUID (scripturi, clienți vechi), primește unul
+  // nou. O duplicare dintr-un element nou salvat în aceeași cerere devine
+  // astfel persistentă.
+  const inTree = (id: string) => phasesById.has(id) || activitiesById.has(id) || docsById.has(id)
   const seen = new Set<string>()
   const localIds = new Map<string, string>()
-  for (const phase of input.phases) {
-    for (const node of [phase, ...(phase.activities ?? []), ...(phase.activities ?? []).flatMap(a => a.document_requirements ?? [])]) {
+  const insertedNames: Record<TemplateDuplicationEntity, Map<string, string>> = {
+    template_phase: new Map(),
+    template_activity: new Map(),
+    template_document: new Map(),
+  }
+  const levels: Array<[TemplateDuplicationEntity, Array<{ id: string; name: string }>]> = [
+    ['template_phase', input.phases],
+    ['template_activity', input.phases.flatMap(phase => phase?.activities ?? [])],
+    ['template_document', input.phases.flatMap(phase => (phase?.activities ?? []).flatMap(a => a?.document_requirements ?? []))],
+  ]
+  for (const [entity, nodes] of levels) {
+    for (const node of nodes) {
       if (typeof node?.id !== 'string' || !node.id) return { ok: false, error: 'Element fără identificator.' }
       if (seen.has(node.id)) return { ok: false, error: 'Același element apare de două ori în șablon.' }
       seen.add(node.id)
-      if (!isPersistentTemplateId(node.id)) localIds.set(node.id, newId())
+      if (inTree(node.id)) continue
+      if (isUuid(node.id)) {
+        if (takenIds.has(node.id)) return { ok: false, error: ITEM_GONE_MESSAGE, code: TEMPLATE_ITEM_GONE }
+        localIds.set(node.id, node.id)
+      } else {
+        localIds.set(node.id, newId())
+      }
+      insertedNames[entity].set(localIds.get(node.id)!, typeof node.name === 'string' ? node.name.trim() : '')
     }
   }
 
@@ -208,9 +291,17 @@ export function planTemplateSave(
     if (!parsed.ok) return parsed
     const duplication = parsed.value
     if (duplication.source_kind === 'persistent') {
-      const sourceName = sourceNames[entity](duplication.source_id as string)
-      if (sourceName === undefined) return { ok: false, error: 'Sursa duplicării nu aparține acestui template.' }
-      return { ok: true, value: { ...duplication, source_name: sourceName } }
+      const sourceId = duplication.source_id as string
+      const sourceName = sourceNames[entity](sourceId) ?? insertedNames[entity].get(sourceId)
+      if (sourceName !== undefined) return { ok: true, value: { ...duplication, source_name: sourceName } }
+      // Sursa există în baza de date, dar nu în acest arbore: e a altui șablon
+      // sau a fost scoasă. Proveniența ar minți, deci se refuză, ca înainte.
+      if (takenIds.has(sourceId)) return { ok: false, error: 'Sursa duplicării nu aparține acestui template.' }
+      // Sursa n-a ajuns niciodată pe server: o copie a unui element nou, șters
+      // înainte de salvare. Proveniența rămâne cea locală, cu numele știut,
+      // altfel salvarea automată s-ar bloca pe copie.
+      if (!duplication.source_name) return { ok: false, error: 'Sursa locală trebuie să aibă un nume valid.' }
+      return { ok: true, value: { ...duplication, source_kind: 'local', source_id: null } }
     }
     const savedId = node.source_local_id ? localIds.get(node.source_local_id) : undefined
     return {
@@ -243,7 +334,7 @@ export function planTemplateSave(
     const statusId = phase.project_status_id || null
 
     let phaseId: string
-    if (isPersistentTemplateId(phase.id)) {
+    if (!localIds.has(phase.id)) {
       const before = phasesById.get(phase.id)
       if (!before) return { ok: false, error: `Faza "${phaseName}" nu aparține acestui șablon.` }
       phaseId = phase.id
@@ -282,9 +373,12 @@ export function planTemplateSave(
       const activityName = activity.name?.trim()
       if (!activityName) return { ok: false, error: `O activitate din faza "${phaseName}" nu are nume.` }
       const consultantId = activity.default_consultant_id || null
+      const activityOffset = offsetField(activity)
+      if (!activityOffset.ok) return { ok: false, error: `Activitatea "${activityName}": ${OFFSET_ERROR}` }
+      const activityOffsetField = activityOffset.present ? { deadline_offset_days: activityOffset.value } : {}
 
       let activityId: string
-      if (isPersistentTemplateId(activity.id)) {
+      if (!localIds.has(activity.id)) {
         const existing = activitiesById.get(activity.id)
         if (!existing || existing.phaseId !== phaseId) {
           return { ok: false, error: `Activitatea "${activityName}" nu aparține fazei "${phaseName}".` }
@@ -295,6 +389,7 @@ export function planTemplateSave(
           name: activityName,
           order_index: aIdx + 1,
           default_consultant_id: consultantId,
+          ...activityOffsetField,
         })
         if (Object.keys(update).length > 0) {
           plan.activityUpdates.push({ id: activityId, before: existing.row, update, phaseName })
@@ -312,6 +407,7 @@ export function planTemplateSave(
             name: activityName,
             order_index: aIdx + 1,
             default_consultant_id: consultantId,
+            deadline_offset_days: activityOffset.value,
             is_active: true,
           },
         })
@@ -328,6 +424,10 @@ export function planTemplateSave(
         if (isOutgoing && attachments.length === 0) {
           return { ok: false, error: `Documentul "${docName}" e trimis clientului, deci trebuie să aibă un fișier atașat.` }
         }
+        const docOffset = offsetField(doc)
+        if (!docOffset.ok) return { ok: false, error: `Documentul "${docName}": ${OFFSET_ERROR}` }
+        // Documentele trimise clientului nu au termen în proiect.
+        const docOffsetValue = isOutgoing ? null : docOffset.value
         const fields = {
           name: docName,
           description: doc.description?.trim() || null,
@@ -335,9 +435,10 @@ export function planTemplateSave(
           requirement_type: requirementType,
           is_mandatory: requirementTypeToMandatory(requirementType),
           order_index: dIdx + 1,
+          ...(docOffset.present || isOutgoing ? { deadline_offset_days: docOffsetValue } : {}),
         }
 
-        if (isPersistentTemplateId(doc.id)) {
+        if (!localIds.has(doc.id)) {
           const existing = docsById.get(doc.id)
           if (!existing || existing.activityId !== activityId) {
             return { ok: false, error: `Documentul "${docName}" nu aparține activității "${activityName}".` }

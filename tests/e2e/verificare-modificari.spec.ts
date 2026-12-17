@@ -505,9 +505,10 @@ test('6. Eticheta „Modificări neaplicate”: doar pe șabloanele publicate', 
     for (const [templateId, name, published] of [[DRAFT, DRAFT_NAME, false], [TPL, TPL_NAME, true]] as const) {
       await page.goto('/admin/templates')
       await templateAction(page, name, 'Editează')
-      await addEditorPhase(page, `Fază adăugată de senior ${STAMP}`)
+      // Ciorna se salvează singură după faza nouă (#150); publicatul, la „Salvează modificările”.
       const saved = page.waitForResponse(res => res.url().endsWith(`/api/admin/templates/${templateId}/tree`) && res.request().method() === 'PUT')
-      await page.getByRole('button', { name: 'Salvează modificările' }).click()
+      await addEditorPhase(page, `Fază adăugată de senior ${STAMP}`)
+      await page.getByRole('button', { name: published ? 'Salvează modificările' : 'Gata', exact: true }).click()
       const ok = (await saved).ok()
       const shot = await dovezi.captura(page, `senior-salveaza-${published ? 'publicat' : 'ciorna'}`)
       const value = await flag(templateId)

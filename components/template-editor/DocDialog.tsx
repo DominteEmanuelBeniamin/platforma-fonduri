@@ -6,7 +6,9 @@ import { AlertCircle, Check, Paperclip, Upload, X } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { REQUIREMENT_LABELS, REQUIREMENT_TYPES, type RequirementType } from '@/lib/requirement-type'
+import type { DeadlineAnchor } from '@/lib/template-deadlines'
 import { AutoGrowTextarea } from './AutoGrowTextarea'
+import { RelativeDeadlineInput } from './RelativeDeadlineInput'
 import type { DocumentRequirement, TemplateAttachment } from './types'
 
 export type DocDialogValues = {
@@ -14,6 +16,8 @@ export type DocDialogValues = {
   description: string
   is_outgoing: boolean
   requirement_type: RequirementType
+  /** Zile față de ancora șablonului, cu semn (#152); null = fără termen. */
+  deadline_offset_days: number | null
   templateFiles: File[]
   templateAttachments: TemplateAttachment[]
 }
@@ -29,11 +33,14 @@ const inputClass =
  */
 export function DocDialog({
   editing,
+  anchor,
   onSave,
   onClose,
 }: {
   /** Cererea modificată, sau `null` pentru una nouă. */
   editing: DocumentRequirement | null
+  /** Ancora termenelor relative ale șablonului (#152). */
+  anchor: DeadlineAnchor
   onSave: (values: DocDialogValues) => void
   onClose: () => void
 }) {
@@ -41,6 +48,7 @@ export function DocDialog({
   const [description, setDescription] = useState(editing?.description ?? '')
   const [outgoing, setOutgoing] = useState(editing?.is_outgoing ?? false)
   const [category, setCategory] = useState<RequirementType>(editing?.requirement_type ?? 'obligatoriu')
+  const [offset, setOffset] = useState<number | null>(editing?.deadline_offset_days ?? null)
   const [files, setFiles] = useState<File[]>(editing?.templateFiles ?? [])
   const [attachments, setAttachments] = useState<TemplateAttachment[]>(editing?.templateAttachments ?? [])
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -55,6 +63,7 @@ export function DocDialog({
       description: description.trim(),
       is_outgoing: outgoing,
       requirement_type: outgoing ? 'optional' : category,
+      deadline_offset_days: outgoing ? null : offset,
       templateFiles: files,
       templateAttachments: attachments,
     })
@@ -213,6 +222,21 @@ export function DocDialog({
                   ))}
                 </div>
               </fieldset>
+            )}
+            {/* Documentele de trimis nu au termen în proiect. */}
+            {!outgoing && (
+              <div>
+                <label htmlFor="termen-relativ-cerere" className="mb-1 block text-sm font-semibold text-ink">Termen (opțional)</label>
+                <RelativeDeadlineInput
+                  id="termen-relativ-cerere"
+                  offset={offset}
+                  anchor={anchor}
+                  subject="această cerere"
+                  onChange={setOffset}
+                  size="md"
+                />
+                <p className="mt-1 text-xs text-ink-soft">Se calculează la crearea proiectului, dacă se dă data de referință. Gol = fără termen.</p>
+              </div>
             )}
           </div>
           <div className="flex shrink-0 gap-3 border-t border-rule bg-paper-sunk px-6 py-4">

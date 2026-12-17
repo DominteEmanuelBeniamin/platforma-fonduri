@@ -83,6 +83,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         slug: newSlug,
         description: original.description,
         measure_id: original.measure_id,
+        // Termenele relative (#152) se copiază cu tot cu ancora lor.
+        deadline_anchor: original.deadline_anchor ?? 'start',
         is_default: false,
         is_active: true,
         status: 'draft',
@@ -132,6 +134,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             description: activity.description,
             order_index: activity.order_index,
             estimated_days: activity.estimated_days,
+            deadline_offset_days: activity.deadline_offset_days ?? null,
             is_active: true
           })
           .select()
@@ -184,6 +187,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
               attachment_path: firstPath,
               attachment_original_name: attachments[0]?.original_name ?? doc.attachment_original_name,
               is_outgoing: Boolean(doc.is_outgoing),
+              deadline_offset_days: doc.deadline_offset_days ?? null,
               is_active: true,
             })
             .select('id')

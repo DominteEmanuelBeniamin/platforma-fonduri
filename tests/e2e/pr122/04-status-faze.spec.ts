@@ -44,9 +44,8 @@ test.describe('Flux 4 — statusul fazelor', () => {
 
     await editor.rename('faza', 'Faza veche', 'Faza veche redenumită')
     await editor.addPhaseNamed('Faza nouă')
-    const saved = page.waitForResponse(r => r.url().endsWith(`/api/admin/templates/${template.id}/tree`) && r.request().method() === 'PUT')
+    // Ciorna se salvează singură (#150); „Gata” închide după ultima salvare.
     await editor.save.click()
-    expect((await saved).status()).toBe(200)
     await expect(editor.heading).toHaveCount(0)
     expect(phaseStatuses(template.id)).toEqual([
       { name: 'Faza veche redenumită', status: null },

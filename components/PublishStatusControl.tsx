@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { CalendarClock, CircleDashed, Eye, UserRound } from 'lucide-react'
+import { CalendarClock, CircleDashed, Eye, EyeOff, UserRound } from 'lucide-react'
 import { BLOCKER_ASSIGNEE, BLOCKER_DEADLINE, PUBLISH_BLOCKERS } from '@/lib/publish-rules'
 import InlineDateEditor from '@/components/InlineDateEditor'
 
@@ -32,6 +32,32 @@ interface PublishStatusControlProps {
   compact?: boolean
   /** Tooltip-ul ochiului din forma compactă. */
   visibleTooltip?: string
+  /**
+   * Publicat nu înseamnă văzut: clientul vede elementul doar dacă și părinții
+   * lui sunt publicați (`lib/client-visibility`). `false` pe un element
+   * publicat desenează ochiul tăiat, „Publicat, dar ascuns” (#152). Lipsă =
+   * se presupune vizibil, ca până acum.
+   */
+  clientVisible?: boolean
+  /** De ce nu-l vede clientul: „faza „X” e în pregătire”. */
+  hiddenBecause?: string | null
+}
+
+/**
+ * „În pregătire” ca semnal `draft` întreg: fond, cerculeț întrerupt și cuvânt
+ * (DESIGN.md: culoarea nu e niciodată singură). E singura stare care iese în
+ * evidență în coloană; ce e public rămâne liniștit.
+ */
+function DraftSignal({ textClass }: { textClass: string }) {
+  return (
+    <span
+      className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-[var(--radius-plate)] px-1.5 font-semibold leading-none ${textClass}`}
+      style={{ background: 'var(--sg-draft-soft)', color: 'var(--sg-draft)' }}
+    >
+      <CircleDashed className="h-3 w-3 shrink-0" strokeWidth={2.25} aria-hidden="true" />
+      În pregătire
+    </span>
+  )
 }
 
 /**
@@ -52,6 +78,8 @@ export default function PublishStatusControl({
   size = 'md',
   compact = false,
   visibleTooltip = 'Vizibil clientului: clientul vede acest element',
+  clientVisible,
+  hiddenBecause,
 }: PublishStatusControlProps) {
   const [editingDeadline, setEditingDeadline] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -64,14 +92,29 @@ export default function PublishStatusControl({
   // condiția se sprijinea tăcut pe filtrarea draft-urilor de pe server.
   if (!canPublish && !showPublishedStatus) return null
 
+  // Publicat sub un părinte în pregătire: ochiul ar fi mințit (#152). Gri
+  // `draft`, ca restul a ceea ce clientul încă nu vede, cu motivul în tooltip
+  // și cuvântul pentru cititoare.
+  const hidden = !isDraft && clientVisible === false
+  const hiddenTooltip = `Publicat, dar clientul nu-l vede${hiddenBecause ? `: ${hiddenBecause}` : ''}`
+
   // În tabel, „Vizibil clientului” e starea obișnuită a aproape fiecărui rând:
   // rămâne doar ochiul, cu cuvântul în tooltip și pentru cititoare. Ce iese
   // în evidență e excepția — ce încă nu vede clientul.
+  if (compact && hidden) {
+    return (
+      <span data-tooltip={hiddenTooltip} data-client-visibility="hidden" className="inline-flex min-h-6 min-w-6 items-center justify-center p-1.5" style={{ color: 'var(--sg-draft)' }}>
+        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className="sr-only">Publicat, dar ascuns clientului{hiddenBecause ? `: ${hiddenBecause}` : ''}</span>
+      </span>
+    )
+  }
+
   if (compact && !isDraft) {
     return (
       // Ținta e cât un buton mic, nu cât iconița de 14 px: tooltip-ul nu apărea
       // decât dacă nimereai exact ochiul (S-03).
-      <span data-tooltip={visibleTooltip} className="inline-flex min-h-6 min-w-6 items-center justify-center p-1.5 text-ink-faint">
+      <span data-tooltip={visibleTooltip} data-client-visibility="visible" className="inline-flex min-h-6 min-w-6 items-center justify-center p-1.5 text-ink-faint">
         <Eye className="h-3.5 w-3.5" aria-hidden="true" />
         <span className="sr-only">Vizibil clientului</span>
       </span>
@@ -79,12 +122,18 @@ export default function PublishStatusControl({
   }
 
   if (!canPublish || !isDraft) {
+    if (isDraft) return <span data-client-visibility="draft" className="inline-flex"><DraftSignal textClass={textClass} /></span>
     return (
-      <span className={`inline-flex flex-shrink-0 items-center gap-1 text-ink-faint ${textClass}`}>
-        {isDraft
-          ? <CircleDashed className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span
+        data-client-visibility={hidden ? 'hidden' : 'visible'}
+        title={hidden ? hiddenTooltip : undefined}
+        className={`inline-flex flex-shrink-0 items-center gap-1 ${hidden ? '' : 'text-ink-faint'} ${textClass}`}
+        style={hidden ? { color: 'var(--sg-draft)' } : undefined}
+      >
+        {hidden
+          ? <EyeOff className="h-3 w-3 shrink-0" aria-hidden="true" />
           : <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />}
-        {isDraft ? 'În pregătire' : 'Vizibil clientului'}
+        {hidden ? 'Publicat, dar ascuns clientului' : 'Vizibil clientului'}
       </span>
     )
   }
@@ -105,10 +154,11 @@ export default function PublishStatusControl({
         aria-checked={false}
         onClick={e => { e.stopPropagation(); onPublish() }}
         title="Apasă ca să publici — devine vizibil clientului"
-        className={`inline-flex min-h-7 items-center gap-2 flex-shrink-0 rounded-[var(--radius-plate)] bg-transparent px-1.5 transition-colors duration-[120ms] hover:bg-[var(--sg-accent-soft)] ${textClass}`}
+        data-client-visibility="draft"
+        className={`inline-flex min-h-7 items-center gap-1.5 flex-shrink-0 rounded-[var(--radius-plate)] bg-transparent px-1 transition-colors duration-[120ms] hover:bg-[var(--sg-accent-soft)] ${textClass}`}
       >
         {toggleVisual}
-        <span className="text-ink-soft">În pregătire</span>
+        <DraftSignal textClass={textClass} />
       </button>
     )
   }
@@ -122,9 +172,10 @@ export default function PublishStatusControl({
         aria-disabled
         onClick={e => e.stopPropagation()}
         title={`Nu poate fi publicat: lipsește ${missing.join(' și ')}`}
-        className="inline-flex cursor-not-allowed items-center gap-2 text-[11px] leading-tight text-ink-faint"
+        data-client-visibility="draft"
+        className="inline-flex cursor-not-allowed flex-col items-start gap-0.5 text-[11px] leading-tight text-ink-faint"
       >
-        <span className="opacity-60">{toggleVisual}</span>
+        <DraftSignal textClass="text-[11px]" />
         <span>Lipsă: {missing.join(', ')}</span>
       </span>
     )
@@ -162,10 +213,11 @@ export default function PublishStatusControl({
         aria-checked={false}
         aria-disabled
         title={`Nu poate fi publicat: lipsește ${blockers.map(missingLabel).join(' și ')}`}
-        className="inline-flex min-h-6 items-center gap-2 opacity-60 cursor-not-allowed"
+        data-client-visibility="draft"
+        className="inline-flex min-h-6 items-center gap-2 cursor-not-allowed"
       >
-        {toggleVisual}
-        <span className="text-ink-soft">În pregătire</span>
+        <span className="opacity-60">{toggleVisual}</span>
+        <DraftSignal textClass={textClass} />
       </span>
 
       <span className="inline-flex flex-wrap items-center gap-1 text-[11px] leading-tight text-ink-faint">

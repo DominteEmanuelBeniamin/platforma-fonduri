@@ -19,7 +19,8 @@ for (const operation of ['create', 'rename', 'tree', 'duplicate'] as const) {
         : operation === 'duplicate' ? `/api/admin/templates/${templates[0].id}/duplicate`
           : `/api/admin/templates/${template.id}${operation === 'tree' ? '/tree' : ''}`
       const body = operation === 'create' ? { name, slug: `concurrent-${tag()}-${i}` }
-        : operation === 'tree' ? { name, phases: [{ id: `new-phase-${i}`, name: 'Faza nouă', activities: [] }] }
+        // Un șablon proaspăt creat are versiunea 1 (#150).
+        : operation === 'tree' ? { name, base_version: 1, phases: [{ id: `new-phase-${i}`, name: 'Faza nouă', activities: [] }] }
           : { name }
       return fetch(new URL(url, config.baseUrl), {
         method: operation === 'rename' ? 'PATCH' : operation === 'tree' ? 'PUT' : 'POST',

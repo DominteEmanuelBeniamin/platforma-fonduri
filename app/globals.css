@@ -176,6 +176,9 @@ body {
 }
 
 :root {
+  /* Coloana căsuțelor din tabelul proiectului (#152). Pe touch, ținta are 44px,
+     deci și coloana; altfel antetul, rândurile și sumarul s-ar dezalinia. */
+  --table-select-col: 2rem;
   caret-color: var(--sg-accent);
   accent-color: var(--sg-accent);
   scrollbar-color: var(--sg-rule-strong) transparent;
@@ -252,6 +255,9 @@ input:-webkit-autofill:active {
   textarea {
     font-size: 16px;
   }
+}
+@media (pointer: coarse) {
+  :root { --table-select-col: 2.75rem; }
 }
 
 /* Cine cere mai puțină mișcare o primește. */
@@ -373,3 +379,15 @@ html body[data-scroll-locked] { margin-right: 0 !important; }
   font-family: var(--font-display);
 }
 /* ── Coada moștenită de mai sus deservește rutele încă nemigrate. Dispare pe măsură ce fiecare rută trece pe programul de semnalizare. ── */
+
+/* Foaia de jos (`components/ui/Sheet.tsx`) urcă scurt; fundalul apare odată cu ea. */
+@keyframes sheetSlideUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes sheetFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.sheet-slide-up { animation: sheetSlideUp 0.22s cubic-bezier(0.32, 0.72, 0, 1); }
+.sheet-fade-in { animation: sheetFadeIn 0.22s ease-out; }

@@ -2,7 +2,7 @@
 
 import { memo, useRef } from 'react'
 import {
-  AlertCircle, ArrowDown, ArrowUp, ChevronRight, Copy, Edit2, FileText, GripVertical, Paperclip, Pencil, Plus, Trash2, Upload,
+  AlertCircle, ArrowDown, ArrowUp, CalendarClock, ChevronRight, Copy, Edit2, FileText, GripVertical, Loader2, Paperclip, Pencil, Plus, Trash2, Upload,
 } from 'lucide-react'
 import RowActionsMenu from '@/components/RowActionsMenu'
 import { IconButton } from '@/components/ui/IconButton'
@@ -11,6 +11,8 @@ import { countLabel } from '@/lib/count-label'
 import { profileDisplayName } from '@/lib/profile-display'
 import { REQUIREMENT_BADGE, REQUIREMENT_LABELS } from '@/lib/requirement-type'
 import { bandFor } from '@/lib/signage'
+import { offsetLabel, type DeadlineAnchor } from '@/lib/template-deadlines'
+import { RelativeDeadlineInput } from './RelativeDeadlineInput'
 import type { Consultant, DocumentRequirement, EditorActions, TemplateActivity, TemplatePhase } from './types'
 
 /**
@@ -55,9 +57,10 @@ function Title({ name, invalid, className }: { name: string; invalid: boolean; c
 }
 
 const DocRow = memo(function DocRow({
-  doc, index, count, phaseId, activityId, errors, dragging, actions,
+  doc, index, count, phaseId, activityId, anchor, errors, dragging, actions,
 }: {
   doc: DocumentRequirement
+  anchor: DeadlineAnchor
   index: number
   count: number
   phaseId: string
@@ -102,9 +105,15 @@ const DocRow = memo(function DocRow({
               {REQUIREMENT_LABELS[doc.requirement_type]}
             </span>
           )}
+          {!doc.is_outgoing && typeof doc.deadline_offset_days === 'number' && (
+            <span className="inline-flex items-center gap-1 text-xs text-ink-soft">
+              <CalendarClock className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
+              Termen {offsetLabel(doc.deadline_offset_days, anchor)}
+            </span>
+          )}
         </div>
         {nameError && <p className="mt-0.5 text-xs text-[var(--sg-danger)]">Numele documentului este obligatoriu.</p>}
-        {fileError && <p className="mt-0.5 text-xs text-[var(--sg-danger)]">Documentul de trimis are nevoie de fișier atașat.</p>}
+        {fileError && doc.uploadState !== 'failed' && <p className="mt-0.5 text-xs text-[var(--sg-danger)]">Documentul de trimis are nevoie de fișier atașat.</p>}
         {doc.description && <p className="mt-0.5 text-xs leading-5 text-ink-soft">{doc.description}</p>}
         {hasFiles && (
           <p className={`mt-0.5 flex items-start gap-1 text-xs leading-5 ${hasMissingTemplateAttachment(doc) ? 'text-[var(--sg-warn)]' : 'text-[var(--sg-accent)]'}`}>
@@ -115,6 +124,25 @@ const DocRow = memo(function DocRow({
               ...doc.templateAttachments.map(a => `${a.original_name || a.storage_path.split('/').pop() || 'fișier atașat'}${a.missing_at ? ' (indisponibil)' : ''}`),
               ...doc.templateFiles.map(file => file.name),
             ].filter(Boolean).join(', ')}</span>
+          </p>
+        )}
+        {/* Fișierele se urcă la atașare (#150, D9); salvarea așteaptă după ele. */}
+        {doc.uploadState === 'uploading' && (
+          <p className="mt-0.5 flex items-center gap-1 text-xs text-ink-soft">
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Se încarcă…
+          </p>
+        )}
+        {doc.uploadState === 'failed' && (
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[var(--sg-danger)]">
+            Fișierul nu s-a încărcat.
+            <button
+              type="button"
+              onClick={() => actions.retryUpload(phaseId, activityId, doc.id)}
+              data-tooltip="Încearcă din nou să încarci fișierul"
+              className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2 hover:no-underline pointer-fine:min-h-0"
+            >
+              Reîncearcă
+            </button>
           </p>
         )}
       </div>
@@ -150,9 +178,10 @@ const DocRow = memo(function DocRow({
 })
 
 const ActivityBlock = memo(function ActivityBlock({
-  activity, index, count, phaseId, phaseLabel, consultants, errors, dragId, actions,
+  activity, index, count, phaseId, phaseLabel, anchor, consultants, errors, dragId, actions,
 }: {
   activity: TemplateActivity
+  anchor: DeadlineAnchor
   index: number
   count: number
   phaseId: string
@@ -193,6 +222,12 @@ const ActivityBlock = memo(function ActivityBlock({
             următor, nu rupe numele literă cu literă. */}
         <Title name={activity.name} invalid={nameError} className="min-w-[10rem] flex-1 px-1 text-sm font-medium text-ink" />
         <div className="ml-auto flex items-center gap-0.5">
+          {!activity.expanded && typeof activity.deadline_offset_days === 'number' && (
+            <span className="mr-2 hidden items-center gap-1 text-xs text-ink-soft sm:inline-flex">
+              <CalendarClock className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
+              {offsetLabel(activity.deadline_offset_days, anchor)}
+            </span>
+          )}
           <select
             value={activity.default_consultant_id ?? ''}
             onChange={e => actions.setConsultant(phaseId, activity.id, e.target.value || undefined)}
@@ -223,6 +258,18 @@ const ActivityBlock = memo(function ActivityBlock({
       {activity.expanded && (
         <div className="mt-1.5 sm:ml-14">
           {nameError && <p className="mb-1.5 text-xs text-[var(--sg-danger)]">Numele activității este obligatoriu.</p>}
+          {/* Termenul relativ (#152): se calculează la crearea proiectului,
+              doar dacă se dă data de referință. */}
+          <div className="mb-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-ink-soft">
+            <CalendarClock className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
+            <span className="font-semibold text-ink">Termen</span>
+            <RelativeDeadlineInput
+              offset={activity.deadline_offset_days}
+              anchor={anchor}
+              subject={`activitatea ${activityLabel}`}
+              onChange={offset => actions.setActivityOffset(phaseId, activity.id, offset)}
+            />
+          </div>
           {/* Cererile activității: o singură listă cu despărțitoare. */}
           <ul className="divide-y divide-rule overflow-hidden rounded-[var(--radius-plate)] border border-rule bg-plate">
             {activity.document_requirements.map((doc, docIdx) => (
@@ -233,6 +280,7 @@ const ActivityBlock = memo(function ActivityBlock({
                 count={activity.document_requirements.length}
                 phaseId={phaseId}
                 activityId={activity.id}
+                anchor={anchor}
                 errors={errors}
                 dragging={dragId === doc.id}
                 actions={actions}
@@ -255,11 +303,12 @@ const ActivityBlock = memo(function ActivityBlock({
 })
 
 const PhaseCard = memo(function PhaseCard({
-  phase, index, count, consultants, errors, dragId, actions,
+  phase, index, count, anchor, consultants, errors, dragId, actions,
 }: {
   phase: TemplatePhase
   index: number
   count: number
+  anchor: DeadlineAnchor
   consultants: Consultant[]
   errors: ReadonlySet<string>
   dragId: string | null
@@ -324,6 +373,7 @@ const PhaseCard = memo(function PhaseCard({
               count={phase.activities.length}
               phaseId={phase.id}
               phaseLabel={phaseLabel}
+              anchor={anchor}
               consultants={consultants}
               errors={errors}
               dragId={dragId}
@@ -344,9 +394,10 @@ const PhaseCard = memo(function PhaseCard({
 })
 
 export const PhaseList = memo(function PhaseList({
-  phases, consultants, errors, dragId, actions,
+  phases, anchor, consultants, errors, dragId, actions,
 }: {
   phases: TemplatePhase[]
+  anchor: DeadlineAnchor
   consultants: Consultant[]
   errors: ReadonlySet<string>
   dragId: string | null
@@ -360,6 +411,7 @@ export const PhaseList = memo(function PhaseList({
           phase={phase}
           index={index}
           count={phases.length}
+          anchor={anchor}
           consultants={consultants}
           errors={errors}
           dragId={dragId}

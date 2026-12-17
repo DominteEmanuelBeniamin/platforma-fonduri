@@ -20,11 +20,16 @@ export interface DocumentRequirement {
   description: string
   is_outgoing: boolean
   requirement_type: RequirementType
+  /** Fișiere alese și încă neurcate: se urcă imediat (#150, D9), apoi trec în atașamente. */
   templateFiles: File[]
+  /** Cât se urcă `templateFiles`, sau dacă urcarea a eșuat. */
+  uploadState?: 'uploading' | 'failed'
   templateAttachments: TemplateAttachment[]
   templateFileName: string | null
   templateFileMissingAt?: string | null
   templateFileRemoved?: boolean
+  /** Zile față de ancora șablonului, cu semn (#152); null = fără termen. */
+  deadline_offset_days?: number | null
   duplication?: TemplateDuplication
   sourceLocalId?: string
 }
@@ -42,6 +47,8 @@ export interface TemplateActivity {
   document_requirements: DocumentRequirement[]
   expanded: boolean
   default_consultant_id?: string
+  /** Zile față de ancora șablonului, cu semn (#152); null = fără termen. */
+  deadline_offset_days?: number | null
   duplication?: TemplateDuplication
   sourceLocalId?: string
 }
@@ -80,7 +87,9 @@ export interface EditorActions {
   addDoc: (phaseId: string, activityId: string) => void
   editDoc: (phaseId: string, activityId: string, doc: DocumentRequirement) => void
   setConsultant: (phaseId: string, activityId: string, consultantId: string | undefined) => void
+  setActivityOffset: (phaseId: string, activityId: string, offset: number | null) => void
   attachFiles: (phaseId: string, activityId: string, docId: string, files: File[]) => void
+  retryUpload: (phaseId: string, activityId: string, docId: string) => void
   dragStart: (kind: DragKind, parentKey: string, id: string) => void
   dragEnd: () => void
   dragOver: (event: React.DragEvent, kind: DragKind, parentKey: string, id: string) => void
