@@ -56,6 +56,16 @@ async function fillSent(form: RequestForm, name: string, files: TestFile[], desc
   await form.files.setInputFiles(files)
 }
 
+/**
+ * Autentificat pe serverul cu versiunea dinainte. După login aplicația mai face o
+ * redirecționare; o navigare pornită înaintea ei era întreruptă pe WebKit.
+ */
+async function loginOnPrevious(page: Page, who: Account) {
+  await new LoginPage(page).login(who.email, who.password)
+  await expect(page.getByRole('heading', { level: 1, name: /^Salut/ })).toBeVisible()
+  await page.waitForLoadState('networkidle')
+}
+
 /** Descarcă din interfață și întoarce amprenta fișierului primit de browser. */
 async function clickDownload(page: Page, button: Locator) {
   const [download] = await Promise.all([page.waitForEvent('download'), button.click()])
@@ -341,6 +351,35 @@ test.describe('Flux 15 A — adăugarea', () => {
     expect(documentsNamed(project.id, first)).toHaveLength(1)
     expect(documentsNamed(project.id, second)).toHaveLength(1)
     expect(posts).toEqual(['init', 'document-requests', 'init', 'document-requests'])
+  })
+
+  test('A12: după salvare, formularul se poate folosi imediat, fără să aștepte reîncărcarea listei', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'imediat'))
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    const scope = table.activity(project.activities.get(ACTIVITY)!)
+    const form = await RequestForm.openIn(page, scope)
+    const names = ['Primul ' + tag(), 'Al doilea ' + tag()]
+    await fillSent(form, names[0], [testFile('Unu.pdf')])
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    await page.route(/\/api\/projects\/[^/]+\/document-requests$/, async route => {
+      if (route.request().method() === 'GET') await held
+      await route.fallback()
+    })
+    await form.submit.click()
+    await form.expectClosed()
+    await RequestForm.openIn(page, scope)
+    await expect(form.submit).toHaveText('Trimite cerere')
+    await page.keyboard.press('Escape')
+    await form.expectClosed()
+    await RequestForm.openIn(page, scope)
+    await fillSent(form, names[1], [testFile('Doi.pdf')])
+    await form.submit.click()
+    await form.expectClosed()
+    release()
+    for (const name of names) await expect(table.request(onlyDocument(project.id, name).id)).toBeVisible()
   })
 
   for (const [step, pattern, method] of [
@@ -680,6 +719,16 @@ test.describe('Flux 15 E — pagina clientului și „Cereri generale”', () =>
       }
     })
   }
+
+  test('E4: „Trimite documente” avertizează și când fișierul e deja într-o activitate', async ({ team, as, seeds }) => {
+    const { project } = await seedWithClientDocument(team, 'nume-dublu', { name: 'Model de contract', files: [testFile('Contract.pdf')] })
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    await openProject(page, project, null)
+    await page.getByRole('button', { name: 'Trimite documente' }).click()
+    await page.locator('input[type="file"]').last().setInputFiles([testFile('Contract.pdf')])
+    await expect(page.getByText(/Există deja un document trimis cu acest nume/)).toBeVisible()
+  })
 })
 
 // ─── F. Modificarea și ștergerea ─────────────────────────────────────────────
@@ -795,6 +844,56 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     await expect(toast(page, 'Documentul a fost actualizat.')).toBeVisible()
     expect((await downloadSha(team.client, sent.id)).sha).toBe(sha(again.buffer))
     expect(onlyDocument(project.id, 'Model din fișă').is_outgoing).toBe(true)
+  })
+
+  test('F7: un fișier dispărut din storage rămâne marcat, nu le blochează pe celelalte și se poate înlocui', async ({ team, as, seeds }) => {
+    const files = [testFile('Pierdut.pdf'), testFile('Bun.pdf')]
+    const { project, sent } = await seedWithClientDocument(team, 'fisier-pierdut', { name: 'Model cu două fișiere', files })
+    seeds.projects.add(project.id)
+    const [lost] = onlyDocument(project.id, 'Model cu două fișiere').files
+    await service.storage.from('project-files').remove([lost.path])
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    const name = table.request(sent.id).getByRole('button', { name: 'Model cu două fișiere', exact: true })
+    const window = sentWindow(page, 'Model cu două fișiere')
+    const missing = (path: string) => sql(`select missing_at is not null from document_requirement_attachments where storage_path=${q(path)}`)
+
+    // Descărcarea nereușită îl marchează doar pe el.
+    await name.click()
+    await window.getByRole('button', { name: /^Pierdut\.pdf/ }).click()
+    await expect(window.getByRole('button', { name: /^Pierdut\.pdf/ })).toContainText('Indisponibil')
+    expect(await clickDownload(page, window.getByRole('button', { name: /^Bun\.pdf/ }))).toBe(sha(files[1].buffer))
+    await window.getByRole('button', { name: 'Închide' }).click()
+
+    // Un fișier adăugat alături: cel pierdut trece la coadă și rămâne marcat.
+    await table.request(sent.id).hover()
+    const form = await openEdit(page, 'Model cu două fișiere')
+    await expect(form.root.getByText('Indisponibil', { exact: true })).toHaveCount(1)
+    await expect(form.root.getByText('Fișierul marcat „Indisponibil” nu mai există. Elimină-l și alege altul.')).toBeVisible()
+    await form.removeFile('Bun.pdf').click()
+    await expect(form.needsFile, 'un fișier pierdut nu ține loc de fișier').toBeVisible()
+    await expect(form.submit).toBeDisabled()
+    const added = testFile('Nou.pdf')
+    await form.files.setInputFiles([added])
+    await form.submit.click()
+    await form.expectClosed()
+    const doc = onlyDocument(project.id, 'Model cu două fișiere')
+    expect(doc.files.map(file => file.name)).toEqual(['Nou.pdf', 'Pierdut.pdf'])
+    expect(doc.attachment_path).toBe(doc.files[0].path)
+    expect([missing(doc.files[0].path), missing(lost.path)]).toEqual(['f', 't'])
+    expect(sql(`select attachment_missing_at is null from document_requirements where id=${q(sent.id)}`)).toBe('t')
+
+    // Redeschis fără reîncărcarea paginii, fișierul nou se descarcă.
+    await name.click()
+    expect(await clickDownload(page, window.getByRole('button', { name: /^Nou\.pdf/ }))).toBe(sha(added.buffer))
+    await expect(window.getByRole('button', { name: /^Pierdut\.pdf/ })).toContainText('Indisponibil')
+    await window.getByRole('button', { name: 'Închide' }).click()
+    await table.request(sent.id).hover()
+    await openEdit(page, 'Model cu două fișiere')
+    await form.removeFile('Pierdut.pdf').click()
+    await form.submit.click()
+    await form.expectClosed()
+    expect(onlyDocument(project.id, 'Model cu două fișiere').files.map(file => file.name)).toEqual(['Nou.pdf'])
   })
 
   test('F6: șters cu cuvântul „sterge”, dispare la echipă și la client, dar rămâne în audit', async ({ team, as, seeds }) => {
@@ -1072,7 +1171,7 @@ test.describe('Flux 15 I — drepturi, proiect încheiat, întoarcere', () => {
       const problems: string[] = []
       old.on('pageerror', error => problems.push(error.message))
       old.on('response', response => { if (response.status() >= 500) problems.push(`${response.status()} ${response.url()}`) })
-      await new LoginPage(old).login(who.email, who.password)
+      await loginOnPrevious(old, who)
       const oldTable = new ProjectTablePage(old)
       await oldTable.goto(project.id)
       const row = oldTable.group(group).locator(`#request-${doc.id}`)
@@ -1204,7 +1303,7 @@ test.describe('Flux 15 J — lățimi, tastatură, accesibilitate', () => {
     if (PREVIOUS) {
       const old = await (await page.context().browser()!.newContext({ ...projectContextOptions(test.info()), baseURL: PREVIOUS })).newPage()
       try {
-        await new LoginPage(old).login(team.senior.email, team.senior.password)
+        await loginOnPrevious(old, team.senior)
         await old.goto(`/projects/${project.id}?phase=${project.phases.get(PHASE)}&activity=${activityId}&document=${sent.id}`)
         await expect(old.getByRole('heading', { name: 'Model de contract', level: 2 })).toBeVisible()
         const rules = (list: string[]) => [...new Set(list.map(item => item.split(':')[0]))].sort()
