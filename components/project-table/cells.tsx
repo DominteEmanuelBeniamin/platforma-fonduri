@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, CalendarPlus, Check, Clock, Pencil } from 'lucide-react'
+import { AlertTriangle, CalendarPlus, Check, Clock, FileText, Pencil } from 'lucide-react'
 import { DatePopover } from '@/components/ui/DatePicker'
 import { TONE, deadlineSignal, type SignalTone } from '@/lib/signage'
 import { profileDisplayName } from '@/lib/profile-display'
@@ -82,8 +82,29 @@ export function StatusCell({
 /**
  * Câte cereri sunt gata din câte — doar cifra, cu bifă verde când sunt toate;
  * pentru cititoare, propoziția întreagă („2 din 5 cereri finalizate”).
+ *
+ * `sent`: documentele trimise clientului puse în activitate. Nu sunt cereri de
+ * rezolvat, deci nu intră în cifră; se văd alături, cu iconița lor, ca o
+ * activitate închisă să nu pară goală când are doar un document.
  */
-export function ProgressCell({ done, total, sentence }: { done: number; total: number; sentence: string }) {
+export function ProgressCell({ done, total, sentence, sent }: {
+  done: number
+  total: number
+  sentence: string
+  sent?: { count: number; label: string }
+}) {
+  if (sent && sent.count > 0) {
+    return (
+      <span className="inline-flex max-w-full flex-wrap items-center justify-center gap-x-1.5">
+        {total > 0 && <ProgressCell done={done} total={total} sentence={sentence} />}
+        <span data-tooltip={sent.label} data-sent-count={sent.count} className="inline-flex items-center gap-0.5 text-xs tabular-nums text-ink-soft">
+          <FileText className="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+          <span aria-hidden="true">{sent.count}</span>
+          <span className="sr-only">{total > 0 ? `, ${sent.label}` : sent.label}</span>
+        </span>
+      </span>
+    )
+  }
   if (total === 0) {
     return (
       <span className="text-xs text-ink-faint">
