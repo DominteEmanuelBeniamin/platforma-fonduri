@@ -793,7 +793,7 @@ export default function DocumentRequests({
     const name = text.name
     const description = text.description
     if (!name.trim()) return
-    if (outgoing && templateFiles.length === 0 && templateAttachments.length === 0) return
+    if (outgoing && (!editingRequest || templateAttachmentsTouched) && templateFiles.length === 0 && templateAttachments.length === 0) return
     if (submittingRef.current) return
     submittingRef.current = true
     setSubmitting(true)
@@ -866,6 +866,7 @@ export default function DocumentRequests({
         requestBody.attachments = uploadedAttachments
         requestBody.attachment_path = uploadedAttachments[0]?.storage_path || null
         requestBody.attachment_original_name = uploadedAttachments[0]?.original_name || null
+        if (outgoing && editingRequest) requestBody.seen_files = getRequestAttachments(editingRequest).map(attachment => attachment.storage_path)
       }
 
       if (!editingRequest) {
@@ -883,6 +884,16 @@ export default function DocumentRequests({
         },
       )
       const data = await res.json().catch(() => ({}))
+      if (res.status === 409 && editingRequest && Array.isArray(data?.attachments)) {
+        // Un coleg a schimbat fișierele: formularul rămâne deschis, cu ce s-a
+        // scris și cu fișierele noi, peste lista de acum.
+        setEditingRequest({ ...editingRequest, attachments: data.attachments })
+        setTemplateAttachments(data.attachments)
+        setTemplateAttachmentsTouched(false)
+        showToast('Fișierele documentului s-au schimbat între timp. Verifică lista din formular și salvează din nou.', 'warning')
+        await fetchRequests()
+        return
+      }
       if (!res.ok) throw new Error(data?.error || (editingRequest ? 'Update request failed' : 'Create request failed'))
 
       if (!editingRequest && typeof data?.id === 'string') createdId = data.id

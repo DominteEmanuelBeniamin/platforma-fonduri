@@ -596,23 +596,25 @@ function ProjectDetailsContent() {
 
   // Două salvări una după alta pornesc două reîncărcări; un răspuns mai vechi,
   // sosit ultimul, ar scoate din tabel documentul abia adăugat.
-  const docsRefreshRef = useRef(0)
+  const docsRefreshRef = useRef({ started: 0, shown: 0 })
   const refreshDocs = async () => {
     if (!projectId) return
-    const turn = ++docsRefreshRef.current
+    const refresh = docsRefreshRef.current
+    const turn = ++refresh.started
     try {
       const res = await apiFetch(`/api/projects/${projectId}/document-requests`)
       const requests = res.ok ? (await res.json()).requests || [] : null
-      if (turn !== docsRefreshRef.current) return
       if (requests) {
+        if (turn < refresh.shown) return
+        refresh.shown = turn
         setAllDocRequests(requests)
         setDocumentsError(null)
-      } else {
+      } else if (turn === refresh.started) {
         setDocumentsError('Reîncearcă încărcarea documentelor.')
       }
     } catch (e) {
       console.error(e)
-      if (turn === docsRefreshRef.current) setDocumentsError('Reîncearcă încărcarea documentelor.')
+      if (turn === refresh.started) setDocumentsError('Reîncearcă încărcarea documentelor.')
     }
   }
 

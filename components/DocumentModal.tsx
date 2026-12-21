@@ -173,9 +173,6 @@ export default function DocumentModal({
   const [mounted, setMounted] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [attachmentMissing, setAttachmentMissing] = useState(!!request.attachment_missing_at)
-  // Fișierele tocmai înlocuite, după calea veche: până sosește lista nouă, a doua
-  // reîncărcare la rând nu trebuie s-o scoată pe prima.
-  const [replacedFiles, setReplacedFiles] = useState<Map<string, { id: string; storage_path: string; original_name: string | null; missing_at?: string | null }>>(() => new Map())
   const [localAttachmentPath, setLocalAttachmentPath] = useState<string | null>(request.attachment_path)
   const [attachmentActionLoading, setAttachmentActionLoading] = useState(false)
   const [clientUploadFiles, setClientUploadFiles] = useState<ClientUploadFile[]>([])
@@ -224,7 +221,7 @@ export default function DocumentModal({
   const assigneeProfile = assignedMember || request.assigned_consultant
   const assigneeLabel = localAssignee ? profileDisplayName(assigneeProfile, undefined, 'consultant atribuit') : null
   const requestAttachments = request.attachments?.length
-    ? request.attachments.map(attachment => replacedFiles.get(attachment.storage_path) ?? attachment)
+    ? request.attachments
     : localAttachmentPath
     ? [{ id: '', storage_path: localAttachmentPath, original_name: null, missing_at: request.attachment_missing_at }]
     : []
@@ -537,11 +534,12 @@ export default function DocumentModal({
     }).catch(() => {})
   }
 
+  /** Întoarce `false` dacă un coleg a schimbat fișierele între timp: nu s-a scris nimic. */
   const patchAttachmentPath = async (attachmentPath: string | null, attachmentOriginalName?: string | null) => {
     // La un document trimis, fișierul nou ia locul primului care lipsește;
     // celelalte rămân cum sunt.
     const replaced = missingFiles[0]
-    const file = attachmentPath ? { id: '', storage_path: attachmentPath, original_name: attachmentOriginalName ?? null } : null
+    const file = attachmentPath ? { storage_path: attachmentPath, original_name: attachmentOriginalName ?? null } : null
     const attachments = !file ? [] : replaced
       ? requestAttachments.map(attachment => attachment === replaced ? file : attachment)
       : [file]
@@ -552,12 +550,14 @@ export default function DocumentModal({
         attachment_path: attachments[0]?.storage_path ?? null,
         attachment_original_name: attachments[0]?.original_name ?? null,
         attachments,
+        ...(isOutgoing ? { seen_files: requestAttachments.map(attachment => attachment.storage_path) } : {}),
       }),
     })
     const data = await res.json().catch(() => ({}))
+    if (res.status === 409 && Array.isArray(data?.attachments)) return false
     if (!res.ok) throw new Error(data?.error || 'Nu s-a putut actualiza modelul')
     setLocalAttachmentPath(attachments[0]?.storage_path ?? null)
-    if (file && replaced) setReplacedFiles(current => new Map(current).set(replaced.storage_path, file))
+    return true
   }
 
   const handleReplacementModel = async (file: File | null | undefined) => {
@@ -595,7 +595,11 @@ export default function DocumentModal({
       })
       if (!uploadRes.ok) throw new Error('Upload-ul modelului a eșuat')
 
-      await patchAttachmentPath(initData.storagePath, file.name)
+      if (!await patchAttachmentPath(initData.storagePath, file.name)) {
+        await onUpdate()
+        showToast('Fișierele documentului s-au schimbat între timp. Lista e cea de acum; încearcă din nou.', 'warning')
+        return
+      }
       setAttachmentMissing(false)
       await onUpdate()
       showToast(isOutgoing ? 'Documentul a fost actualizat.' : 'Modelul a fost actualizat.', 'success')
@@ -1097,8 +1101,7 @@ export default function DocumentModal({
                               </p>
                             </div>
                           </div>
-                          {/* Fără id nu se poate cere de la server anume fișierul ăsta. */}
-                          {(attachment.id || requestAttachments.length === 1) && <div className="flex items-center gap-0.5 flex-shrink-0">
+                          <div className="flex items-center gap-0.5 flex-shrink-0">
                             {!isMissing && isPreviewableFile({ fileName }) && (
                               <button
                                 onClick={() => openAttachmentModel(attachment.id || undefined, fileName)}
@@ -1119,7 +1122,7 @@ export default function DocumentModal({
                               {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : isMissing ? <RotateCcw className="w-4 h-4" /> : <Download className="w-4 h-4" />}
                             </button>
                             {!isMissing && <ShareFileButton target={{ kind: 'attachment', requestId: request.id, attachmentId: attachment.id || null }} fileName={fileName} documentName={request.name} apiFetch={apiFetch} />}
-                          </div>}
+                          </div>
                         </div>
                       )
                     })}

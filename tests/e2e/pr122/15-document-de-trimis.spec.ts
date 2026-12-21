@@ -1084,29 +1084,37 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     expect((await downloadSha(team.client, sent.id)).sha).toBe(sha(added.buffer))
   })
 
-  test('F10: două fișiere lipsă, reîncărcate la rând cu lista neactualizată, ajung amândouă în document', async ({ team, as, seeds }) => {
+  test('F10: a doua reîncărcare, pornită de pe o listă veche, nu o scoate pe prima', async ({ team, as, seeds }) => {
     const { project, sent } = await seedWithClientDocument(team, 'doua-lipsa', { name: 'Model cu două lipsă', files: [testFile('Unu.pdf'), testFile('Doi.pdf')] })
     seeds.projects.add(project.id)
-    const lost = onlyDocument(project.id, 'Model cu două lipsă').files
+    const files = () => onlyDocument(project.id, 'Model cu două lipsă').files
+    const lost = files()
     await service.storage.from('project-files').remove(lost.map(file => file.path))
     for (const file of lost) expect((await downloadSha(team.client, sent.id, file.id)).status).toBe(404)
     const page = await as(team.senior)
     await page.goto(`/projects/${project.id}?phase=${project.phases.get(PHASE)}&activity=${project.activities.get(ACTIVITY)}&document=${sent.id}`)
     await expect(page.getByText('Nu mai există în storage: „Unu.pdf”, „Doi.pdf”. Reîncarcă-le pe rând, în ordinea asta.')).toBeVisible()
-    // Reîncărcarea listei pică, deci pagina rămâne cu fișierele vechi.
-    await page.route(/\/api\/projects\/[^/]+\/document-requests$/, route => route.request().method() === 'GET' ? route.fulfill({ status: 500, body: '{}' }) : route.fallback())
-    const again = [testFile('Unu nou.pdf'), testFile('Doi nou.pdf')]
-    for (const file of again) {
+    const upload = async (file: TestFile, status: number) => {
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Reîncarcă fișierul' }).click()])
       const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().includes(sent.id))
       await chooser.setFiles([file])
-      expect((await saved).status()).toBe(200)
-      await expect(page.getByText(file.name, { exact: true })).toBeVisible()
+      expect((await saved).status()).toBe(status)
     }
+    // Reîncărcarea listei pică, deci pagina rămâne cu fișierele vechi.
+    const list = /\/api\/projects\/[^/]+\/document-requests$/
+    await page.route(list, route => route.request().method() === 'GET' ? route.fulfill({ status: 500, body: '{}' }) : route.fallback())
+    const again = [testFile('Unu nou.pdf'), testFile('Doi nou.pdf')]
+    await upload(again[0], 200)
+    await expect(toast(page, 'Documentul a fost actualizat.')).toBeVisible()
+    await page.unroute(list)
+    await upload(again[1], 409)
+    await expect(toast(page, 'Fișierele documentului s-au schimbat între timp.')).toBeVisible()
+    expect(files().map(file => file.name), 'nu s-a pierdut nimic').toEqual(['Unu nou.pdf', 'Doi.pdf'])
+    await expect(page.getByText('„Doi.pdf” nu mai există în storage. Reîncarcă-l; celelalte fișiere rămân neschimbate.')).toBeVisible()
+    await upload(again[1], 200)
     await expect(page.getByRole('button', { name: 'Reîncarcă fișierul' })).toHaveCount(0)
-    const doc = onlyDocument(project.id, 'Model cu două lipsă')
-    expect(doc.files.map(file => file.name)).toEqual(again.map(file => file.name))
-    for (const [index, file] of again.entries()) expect((await downloadSha(team.client, sent.id, doc.files[index].id)).sha).toBe(sha(file.buffer))
+    expect(files().map(file => file.name)).toEqual(again.map(file => file.name))
+    for (const [index, file] of again.entries()) expect((await downloadSha(team.client, sent.id, files()[index].id)).sha).toBe(sha(file.buffer))
   })
 
   test('F11: clientul cu pagina deschisă primește fișierul pe care apasă și după ce echipa schimbă lista', async ({ team, as, seeds }) => {
@@ -1178,6 +1186,7 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
   test('F13: un document rămas fără fișier disponibil se poate redenumi', async ({ team, as, seeds }) => {
     const { project, sent } = await seedWithClientDocument(team, 'redenumire-lipsa', { name: 'Model pierdut' })
     seeds.projects.add(project.id)
+    const empty = await addSentDocument(project, ACTIVITY, { name: 'Model gol', files: [] })
     const [lost] = onlyDocument(project.id, 'Model pierdut').files
     await service.storage.from('project-files').remove([lost.path])
     expect((await downloadSha(team.client, sent.id)).status).toBe(404)
@@ -1192,6 +1201,14 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     const doc = onlyDocument(project.id, 'Model redenumit')
     expect(doc.files.map(file => file.id)).toEqual([lost.id])
     expect(sql(`select missing_at is not null from document_requirement_attachments where id=${q(lost.id)}`)).toBe('t')
+    // Nici unul rămas fără nicio urmă de fișier, ca după vechiul „Elimină documentul”.
+    await table.request(empty.id).hover()
+    await openEdit(page, 'Model gol')
+    await form.name.fill('Model gol redenumit')
+    await form.submit.click()
+    await form.expectClosed()
+    expect(onlyDocument(project.id, 'Model gol redenumit').files).toEqual([])
+
     // Un fișier ales din greșeală și scos înapoi nu schimbă nimic.
     await table.request(sent.id).hover()
     await openEdit(page, 'Model redenumit')
@@ -1228,6 +1245,35 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     await form.submit.click()
     await form.expectClosed()
     expect(onlyDocument(project.id, 'Model modificat de două ori').files.map(file => file.name)).toEqual(['Unu.pdf', 'Doi.pdf', 'Trei.pdf'])
+  })
+
+  test('F15: fișierul adăugat între timp de un coleg nu dispare la salvare', async ({ team, as, seeds }) => {
+    const { project, sent } = await seedWithClientDocument(team, 'doi-colegi', { name: 'Model la patru mâini', files: [testFile('Unu.pdf')] })
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    await table.request(sent.id).hover()
+    const form = await openEdit(page, 'Model la patru mâini')
+    await form.name.fill('Model final')
+
+    // Colegul adaugă o anexă cât formularul e deschis.
+    const other = await as(team.junior)
+    const otherTable = await openProject(other, project)
+    await otherTable.request(sent.id).hover()
+    const otherForm = await openEdit(other, 'Model la patru mâini')
+    await otherForm.files.setInputFiles([testFile('Anexă.pdf')])
+    await otherForm.submit.click()
+    await otherForm.expectClosed()
+
+    await form.files.setInputFiles([testFile('Ghid.pdf')])
+    await form.submit.click()
+    await expect(toast(page, 'Fișierele documentului s-au schimbat între timp.')).toBeVisible()
+    await expect(form.root).toBeVisible()
+    await expect(form.name).toHaveValue('Model final')
+    for (const name of ['Unu.pdf', 'Anexă.pdf', 'Ghid.pdf']) await expect(form.removeFile(name)).toBeVisible()
+    await form.submit.click()
+    await form.expectClosed()
+    expect(onlyDocument(project.id, 'Model final').files.map(file => file.name)).toEqual(['Unu.pdf', 'Anexă.pdf', 'Ghid.pdf'])
   })
 
   test('F6: șters cu cuvântul „sterge”, dispare la echipă și la client, dar rămâne în audit', async ({ team, as, seeds }) => {

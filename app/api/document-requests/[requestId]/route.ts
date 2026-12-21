@@ -163,6 +163,18 @@ export async function PATCH(
       }
     }
 
+    // Lista de fișiere se rescrie întreagă, deci numai peste cea văzută de cine
+    // salvează (`seen_files`): altfel ar dispărea ce a adăugat între timp un coleg.
+    const seenFiles = (body as { seen_files?: unknown }).seen_files
+    if (req.is_outgoing && attachments !== undefined && Array.isArray(seenFiles)) {
+      const stored = [...(req.document_requirement_attachments ?? [])].sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+      const current = stored.length > 0 ? stored.map(file => file.storage_path) : req.attachment_path ? [req.attachment_path] : []
+      if (JSON.stringify(current.sort()) !== JSON.stringify(seenFiles.map(String).sort())) {
+        const message = 'Fișierele documentului s-au schimbat între timp.'
+        return NextResponse.json({ error: message, message, attachments: stored }, { status: 409 })
+      }
+    }
+
     const { data: projectRow, error: projectError } = await admin
       .from('projects')
       .select('title, general_consultant_id')
