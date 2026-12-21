@@ -309,12 +309,14 @@ export async function PATCH(
     }
     const missingFile = (attachment: { storage_path: string } | undefined) => missingFiles.get(attachment?.storage_path.trim() ?? '')
 
-    // Un fișier rămas în listă își păstrează id-ul: clientul cu pagina deschisă
-    // descarcă după id, iar unul necunoscut ar primi primul fișier din listă.
+    // Un fișier rămas în listă își păstrează id-ul și legătura cu șablonul:
+    // clientul cu pagina deschisă descarcă după id. Legătura se ia din bază, nu
+    // din cerere: una dispărută între timp ar opri scrierea după ștergere.
     const unclaimed = [...knownFiles]
-    const attachmentId = (storagePath: string) => {
+    const keptFile = (storagePath: string) => {
       const index = unclaimed.findIndex(known => known.storage_path === storagePath)
-      return index < 0 ? randomUUID() : unclaimed.splice(index, 1)[0].id
+      const known = index < 0 ? null : unclaimed.splice(index, 1)[0]
+      return { id: known?.id ?? randomUUID(), source_template_attachment_id: known?.source_template_attachment_id ?? null }
     }
 
     // Construiește obiectul de update (doar câmpurile trimise)
@@ -421,16 +423,13 @@ export async function PATCH(
         const { error: insertAttachmentsError } = await admin
           .from('document_requirement_attachments')
           .insert(attachments.map((attachment: any, index: number) => ({
-            id: attachmentId(attachment.storage_path.trim()),
+            ...keptFile(attachment.storage_path.trim()),
             document_requirement_id: requestId,
             storage_path: attachment.storage_path.trim(),
             original_name: typeof attachment.original_name === 'string' ? attachment.original_name : null,
             mime_type: typeof attachment.mime_type === 'string' ? attachment.mime_type : null,
             file_size: typeof attachment.file_size === 'number' ? attachment.file_size : null,
             order_index: index,
-            source_template_attachment_id: typeof attachment.source_template_attachment_id === 'string'
-              ? attachment.source_template_attachment_id
-              : null,
             missing_at: missingFile(attachment)?.missing_at ?? null,
             missing_checked_at: missingFile(attachment)?.missing_checked_at ?? null,
             created_by: access.profile.id,

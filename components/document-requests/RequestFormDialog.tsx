@@ -36,7 +36,7 @@ export default function RequestFormDialog({
   templateFiles, onTemplateFilesChange, onPickTemplateFiles,
   templateAttachments, onTemplateAttachmentsChange,
   templateFileError,
-  onTemplateAttachmentsTouched,
+  attachmentsTouched, onTemplateAttachmentsTouched,
   onClose,
   onSubmit,
 }: {
@@ -59,7 +59,8 @@ export default function RequestFormDialog({
   templateAttachments: TemplateAttachment[]
   onTemplateAttachmentsChange: (updater: (current: TemplateAttachment[]) => TemplateAttachment[]) => void
   templateFileError: string | null
-  onTemplateAttachmentsTouched: (v: boolean) => void
+  /** S-a scos ceva din fișierele existente; altfel, la editare, lista nici nu se trimite. */
+  attachmentsTouched: boolean; onTemplateAttachmentsTouched: (v: boolean) => void
   onClose: () => void
   /** Numele și descrierea vin aici, la trimitere: în timpul scrisului stau în dialog. */
   onSubmit: (e: React.FormEvent, text: { name: string; description: string }) => void
@@ -81,7 +82,9 @@ export default function RequestFormDialog({
   const hasFiles = templateFiles.length > 0 || templateAttachments.length > 0
   // Un fișier dispărut din storage rămâne în listă, dar clientul n-are ce descărca.
   const missingFiles = outgoing && templateAttachments.some(attachment => attachment.missing_at)
-  const needsFile = outgoing && templateFiles.length === 0 && templateAttachments.every(attachment => attachment.missing_at)
+  // Redenumirea nu atinge fișierele, deci merge și la un document rămas fără ele.
+  const filesChange = !editing || attachmentsTouched
+  const needsFile = outgoing && filesChange && templateFiles.length === 0 && templateAttachments.every(attachment => attachment.missing_at)
   const canSubmit = !submitting && !!draftName.trim() && !needsFile
 
   const copy = outgoing

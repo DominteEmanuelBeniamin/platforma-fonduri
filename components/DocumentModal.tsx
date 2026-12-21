@@ -77,7 +77,6 @@ interface DocumentRequest {
     original_name: string | null
     mime_type?: string | null
     file_size?: number | null
-    source_template_attachment_id?: string | null
     missing_at?: string | null
     order_index?: number
   }[]
@@ -174,8 +173,6 @@ export default function DocumentModal({
   const [mounted, setMounted] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [attachmentMissing, setAttachmentMissing] = useState(!!request.attachment_missing_at)
-  // Fișierele documentului trimis despre care aflăm abia la deschidere că lipsesc.
-  const [missingFileIds, setMissingFileIds] = useState<Set<string>>(() => new Set())
   // Fișierele tocmai înlocuite, după calea veche: până sosește lista nouă, a doua
   // reîncărcare la rând nu trebuie s-o scoată pe prima.
   const [replacedFiles, setReplacedFiles] = useState<Map<string, { id: string; storage_path: string; original_name: string | null; missing_at?: string | null }>>(() => new Map())
@@ -235,7 +232,6 @@ export default function DocumentModal({
   // pe celelalte. La o cerere, modelul rămâne un întreg: ori e, ori lipsește.
   const isFileMissing = (attachment: { id: string; storage_path: string; missing_at?: string | null }) => isOutgoing && Boolean(
     attachment.missing_at
-    || missingFileIds.has(attachment.id)
     || (attachmentMissing && attachment.storage_path === localAttachmentPath),
   )
   const missingFiles = requestAttachments.filter(isFileMissing)
@@ -495,9 +491,10 @@ export default function DocumentModal({
   }
 
 
-  const markFileMissing = (attachmentId?: string) => {
-    if (isOutgoing && attachmentId) setMissingFileIds(current => new Set(current).add(attachmentId))
-    else setAttachmentMissing(true)
+  // La un document trimis, serverul a marcat fișierul (sau l-a găsit scos din
+  // listă); lista reîncărcată spune care și cum.
+  const handleFileNotFound = () => {
+    if (!isOutgoing) setAttachmentMissing(true)
     onUpdate()
   }
 
@@ -511,7 +508,7 @@ export default function DocumentModal({
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        if (res.status === 404) markFileMissing(attachmentId)
+        if (res.status === 404) handleFileNotFound()
         throw new Error('Nu am putut descărca modelul.')
       }
       
@@ -533,7 +530,7 @@ export default function DocumentModal({
       method: 'POST',
       body: JSON.stringify({ expiresIn: 60, attachment_id: attachmentId || undefined }),
     }).then(res => {
-      if (res.status === 404) markFileMissing(attachmentId)
+      if (res.status === 404) handleFileNotFound()
     }).catch(() => {})
   }
 

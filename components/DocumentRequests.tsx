@@ -306,7 +306,7 @@ export default function DocumentRequests({
   const [ownSendOpen, setOwnSendOpen] = useState(false)
   const showSendDoc = sendOpen ?? ownSendOpen
   const setShowSendDoc = onSendOpenChange ?? setOwnSendOpen
-  const [selectedOutgoingDoc, setSelectedOutgoingDoc] = useState<DocumentRequest | null>(null)
+  const [selectedOutgoingId, setSelectedOutgoingId] = useState<string | null>(null)
   const [sendFiles, setSendFiles] = useState<PickedFile[]>([])
   const [sendSubmitting, setSendSubmitting] = useState(false)
 
@@ -406,7 +406,6 @@ export default function DocumentRequests({
         success: isOutgoing ? 'Documentul a fost publicat.' : 'Cererea a fost publicată.',
         refresh: fetchRequests,
       })
-      setSelectedOutgoingDoc(prev => prev?.id === requestId ? { ...prev, visibility: 'published' } : prev)
     } catch { /* mesajul e pe ecran */ }
   }
 
@@ -474,6 +473,9 @@ export default function DocumentRequests({
     () => (externalRequests ?? internalRequests).filter((r: any) => r.is_outgoing && !r.deleted_at),
     [externalRequests, internalRequests],
   )
+  // Din lista vie, nu o copie de la deschidere: fereastra arată fișierele și
+  // starea de acum, și după ce echipa le schimbă.
+  const selectedOutgoingDoc: DocumentRequest | null = projectSentDocs.find(doc => doc.id === selectedOutgoingId) ?? null
   const outgoingDocs = useMemo(
     () => projectSentDocs.filter((r: any) => activityId ? r.activity_id === activityId : !r.activity_id),
     [projectSentDocs, activityId],
@@ -744,7 +746,7 @@ export default function DocumentRequests({
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
       if (res.status === 404) {
-        setMissingAttachments(prev => new Set(prev).add(requestId).add(attachmentId ?? requestId))
+        setMissingAttachments(prev => new Set(prev).add(requestId))
         await fetchRequests()
       }
       showToast('Nu am putut descărca modelul. Reîncearcă.', 'error')
@@ -1130,7 +1132,7 @@ export default function DocumentRequests({
         onPickTemplateFiles={handleTemplateFileChange}
         templateAttachments={templateAttachments} onTemplateAttachmentsChange={setTemplateAttachments}
         templateFileError={templateFileError}
-        onTemplateAttachmentsTouched={setTemplateAttachmentsTouched}
+        attachmentsTouched={templateAttachmentsTouched} onTemplateAttachmentsTouched={setTemplateAttachmentsTouched}
         onClose={dismissRequestForm}
         onSubmit={handleSubmit}
       />
@@ -1159,7 +1161,7 @@ export default function DocumentRequests({
                   <div
                     key={doc.id}
                     id={`request-${doc.id}`}
-                    onClick={() => setSelectedOutgoingDoc(doc)}
+                    onClick={() => setSelectedOutgoingId(doc.id)}
                     data-state={selectable && selection.isSelected(`request:${doc.id}`) ? 'selected' : undefined}
                     className={`group scroll-mt-24 cursor-pointer border-b border-rule/70 transition-colors duration-[120ms] md:scroll-mt-48 ${
                       selectable && selection.isSelected(`request:${doc.id}`) ? 'bg-[var(--sg-accent-soft)]' : 'hover:bg-paper/60'
@@ -1181,7 +1183,7 @@ export default function DocumentRequests({
                           <button
                             type="button"
                             data-tooltip={isClient ? 'Vezi și descarcă documentul' : 'Vezi documentul'}
-                            onClick={e => { e.stopPropagation(); setSelectedOutgoingDoc(doc) }}
+                            onClick={e => { e.stopPropagation(); setSelectedOutgoingId(doc.id) }}
                             className="min-h-11 min-w-0 break-words text-left text-[13px] leading-snug text-ink hover:underline pointer-fine:min-h-6"
                           >
                             {doc.name}
@@ -1221,7 +1223,7 @@ export default function DocumentRequests({
                             tooltip="Acțiuni document"
                             size="sm"
                             actions={[
-                              { label: 'Deschide', icon: <Eye className="w-3 h-3" />, onSelect: () => setSelectedOutgoingDoc(doc) },
+                              { label: 'Deschide', icon: <Eye className="w-3 h-3" />, onSelect: () => setSelectedOutgoingId(doc.id) },
                               { label: 'Modifică documentul', icon: <Pencil className="w-3 h-3" />, onSelect: () => openEditForm(doc) },
                               { label: 'Șterge documentul', icon: <Trash2 className="w-3 h-3" />, danger: true, onSelect: () => setRequestToDelete(doc) },
                             ]}
@@ -1506,7 +1508,7 @@ export default function DocumentRequests({
                   id={`request-${doc.id}`}
                   data-sent-document="true"
                   data-state={selected ? 'selected' : undefined}
-                  onClick={() => setSelectedOutgoingDoc(doc)}
+                  onClick={() => setSelectedOutgoingId(doc.id)}
                   className={`group relative scroll-mt-24 cursor-pointer border-b border-rule/70 transition-colors duration-[120ms] md:scroll-mt-48 ${selected ? 'bg-[var(--sg-accent-soft)]' : 'hover:bg-paper/60'}`}
                 >
                   {!isLast && (
@@ -1529,7 +1531,7 @@ export default function DocumentRequests({
                         <button
                           type="button"
                           data-tooltip={isClient ? 'Vezi și descarcă documentul' : 'Vezi documentul'}
-                          onClick={e => { e.stopPropagation(); setSelectedOutgoingDoc(doc) }}
+                          onClick={e => { e.stopPropagation(); setSelectedOutgoingId(doc.id) }}
                           className="min-w-0 break-words text-left text-[13px] leading-snug text-ink hover:underline pointer-coarse:-mb-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                         >
                           {doc.name}
@@ -1578,7 +1580,7 @@ export default function DocumentRequests({
                           tooltip="Acțiuni document"
                           size="sm"
                           actions={[
-                            { label: 'Deschide', icon: <Eye className="w-3 h-3" />, onSelect: () => setSelectedOutgoingDoc(doc) },
+                            { label: 'Deschide', icon: <Eye className="w-3 h-3" />, onSelect: () => setSelectedOutgoingId(doc.id) },
                             { label: 'Modifică documentul', icon: <Pencil className="w-3 h-3" />, onSelect: () => openEditForm(doc) },
                             { label: 'Șterge documentul', icon: <Trash2 className="w-3 h-3" />, danger: true, onSelect: () => setRequestToDelete(doc) },
                           ]}
@@ -1668,7 +1670,7 @@ export default function DocumentRequests({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedOutgoingDoc(null)}
+                onClick={() => setSelectedOutgoingId(null)}
                 className="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-plate)] p-1 text-ink-faint hover:bg-paper-sunk hover:text-ink-soft pointer-coarse:h-11 pointer-coarse:w-11"
                 aria-label="Închide"
               >
@@ -1690,8 +1692,9 @@ export default function DocumentRequests({
                 </h4>
                 <div className="space-y-2">
                   {getRequestAttachments(selectedOutgoingDoc).map((attachment, index) => {
-                    // Pe fișier, nu pe document: unul lipsă nu le blochează pe celelalte.
-                    const isMissing = Boolean(attachment.missing_at || missingAttachments.has(attachment.id ?? selectedOutgoingDoc.id))
+                    // Pe fișier, nu pe document: unul lipsă nu le blochează pe
+                    // celelalte. Serverul îl marchează, lista reîncărcată îl aduce.
+                    const isMissing = Boolean(attachment.missing_at)
                     const label = attachment.original_name || attachment.storage_path.split('/').pop() || `Document ${index + 1}`
 
                     return (
@@ -1738,7 +1741,7 @@ export default function DocumentRequests({
                   type="button"
                   onClick={() => {
                     setRequestToDelete(selectedOutgoingDoc)
-                    setSelectedOutgoingDoc(null)
+                    setSelectedOutgoingId(null)
                   }}
                   className="inline-flex items-center justify-center gap-2 rounded-[var(--radius-plate)] border border-[var(--sg-danger)] bg-white px-3 py-2 text-sm font-medium text-[var(--sg-danger)] hover:bg-[var(--sg-danger-soft)] pointer-coarse:min-h-11"
                 >

@@ -1100,22 +1100,70 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, body([before[1], before[0]]))
     expect(await clickDownload(page, window.getByRole('button', { name: /^Al doilea\.pdf/ }))).toBe(sha(files[1].buffer))
     expect(await clickDownload(page, window.getByRole('button', { name: /^Primul\.pdf/ }))).toBe(sha(files[0].buffer))
-    // Un fișier scos din document nu se mai descarcă, și nici altul în locul lui.
+    // Un fișier scos din document nu se mai descarcă, și nici altul în locul lui;
+    // fereastra deschisă trece singură pe lista de acum.
     await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, body([before[1]]))
     expect((await downloadSha(team.client, sent.id, before[0].id)).status).toBe(404)
-    expect((await downloadSha(team.client, sent.id, before[1].id)).sha).toBe(sha(files[1].buffer))
+    await window.getByRole('button', { name: /^Primul\.pdf/ }).click()
+    await expect(window.getByRole('button', { name: /^Primul\.pdf/ })).toHaveCount(0)
+    await expect(window).toContainText('Atașamente (1)')
+    expect(await clickDownload(page, window.getByRole('button', { name: /^Al doilea\.pdf/ }))).toBe(sha(files[1].buffer))
+    // O legătură cu un fișier de șablon care nu mai există nu golește documentul.
+    await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, { attachments: [{ storage_path: before[1].path, original_name: before[1].name, source_template_attachment_id: randomUUID() }] })
+    expect(onlyDocument(project.id, 'Model schimbat').files.map(file => file.id)).toEqual([before[1].id])
   })
 
-  test('F12: un fișier marcat din greșeală ca lipsă revine la prima salvare a listei', async ({ team, seeds }) => {
-    const file = testFile('Contract.pdf')
-    const { project, sent } = await seedWithClientDocument(team, 'marcat-gresit', { name: 'Model marcat greșit', files: [file] })
+  test('F12: un fișier marcat din greșeală ca lipsă revine la salvarea listei, fără reîncărcarea paginii', async ({ team, as, seeds }) => {
+    const files = [testFile('Contract.pdf'), testFile('Anexă.pdf')]
+    const { project, sent } = await seedWithClientDocument(team, 'marcat-gresit', { name: 'Model marcat greșit', files })
     seeds.projects.add(project.id)
     const [stored] = onlyDocument(project.id, 'Model marcat greșit').files
-    sql(`update document_requirements set attachment_missing_at=now() where id=${q(sent.id)}`)
-    sql(`update document_requirement_attachments set missing_at=now() where id=${q(stored.id)}`)
-    await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, { attachments: [{ storage_path: stored.path, original_name: stored.name }] })
-    expect(sql(`select d.attachment_missing_at is null and a.missing_at is null from document_requirements d join document_requirement_attachments a on a.document_requirement_id=d.id where d.id=${q(sent.id)}`)).toBe('t')
-    expect((await downloadSha(team.client, sent.id, stored.id)).sha).toBe(sha(file.buffer))
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    const window = sentWindow(page, 'Model marcat greșit')
+    const contract = window.getByRole('button', { name: /^Contract\.pdf/ })
+    await table.request(sent.id).getByRole('button', { name: 'Model marcat greșit', exact: true }).click()
+    // Storage-ul nu răspunde o clipă, apoi fișierul e la locul lui.
+    const bucket = service.storage.from('project-files')
+    await bucket.remove([stored.path])
+    await contract.click()
+    await expect(contract).toContainText('Indisponibil')
+    expect((await bucket.upload(stored.path, files[0].buffer, { contentType: files[0].mimeType })).error).toBeNull()
+    await window.getByRole('button', { name: 'Închide' }).click()
+
+    await table.request(sent.id).hover()
+    const form = await openEdit(page, 'Model marcat greșit')
+    await form.files.setInputFiles([testFile('Nou.pdf')])
+    await form.submit.click()
+    await form.expectClosed()
+    await table.request(sent.id).getByRole('button', { name: 'Model marcat greșit', exact: true }).click()
+    expect(await clickDownload(page, contract)).toBe(sha(files[0].buffer))
+    expect(onlyDocument(project.id, 'Model marcat greșit').files.map(file => file.name).sort()).toEqual(['Anexă.pdf', 'Contract.pdf', 'Nou.pdf'])
+  })
+
+  test('F13: un document rămas fără fișier disponibil se poate redenumi', async ({ team, as, seeds }) => {
+    const { project, sent } = await seedWithClientDocument(team, 'redenumire-lipsa', { name: 'Model pierdut' })
+    seeds.projects.add(project.id)
+    const [lost] = onlyDocument(project.id, 'Model pierdut').files
+    await service.storage.from('project-files').remove([lost.path])
+    expect((await downloadSha(team.client, sent.id)).status).toBe(404)
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    await table.request(sent.id).hover()
+    const form = await openEdit(page, 'Model pierdut')
+    await expect(form.needsFile).toHaveCount(0)
+    await form.name.fill('Model redenumit')
+    await form.submit.click()
+    await form.expectClosed()
+    const doc = onlyDocument(project.id, 'Model redenumit')
+    expect(doc.files.map(file => file.id)).toEqual([lost.id])
+    expect(sql(`select missing_at is not null from document_requirement_attachments where id=${q(lost.id)}`)).toBe('t')
+    // Fișierul pierdut, scos din listă, trebuie înlocuit înainte de salvare.
+    await table.request(sent.id).hover()
+    await openEdit(page, 'Model redenumit')
+    await form.removeFile('Model pierdut.pdf').click()
+    await expect(form.needsFile).toBeVisible()
+    await expect(form.submit).toBeDisabled()
   })
 
   test('F6: șters cu cuvântul „sterge”, dispare la echipă și la client, dar rămâne în audit', async ({ team, as, seeds }) => {
