@@ -1507,7 +1507,7 @@ export default function DocumentRequests({
                           type="button"
                           data-tooltip={isClient ? 'Vezi și descarcă documentul' : 'Vezi documentul'}
                           onClick={e => { e.stopPropagation(); setSelectedOutgoingDoc(doc) }}
-                          className="min-w-0 break-words text-left text-[13px] leading-snug text-ink hover:underline"
+                          className="min-w-0 break-words text-left text-[13px] leading-snug text-ink hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                         >
                           {doc.name}
                         </button>
@@ -1646,7 +1646,7 @@ export default function DocumentRequests({
               <button
                 type="button"
                 onClick={() => setSelectedOutgoingDoc(null)}
-                className="rounded-[var(--radius-plate)] p-1 text-ink-faint hover:bg-paper-sunk hover:text-ink-soft"
+                className="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-plate)] p-1 text-ink-faint hover:bg-paper-sunk hover:text-ink-soft pointer-coarse:h-11 pointer-coarse:w-11"
                 aria-label="Închide"
               >
                 <X className="w-5 h-5" />
@@ -1684,7 +1684,7 @@ export default function DocumentRequests({
                           type="button"
                           onClick={() => downloadAttachmentModel(selectedOutgoingDoc.id, attachment.id)}
                           disabled={isMissing}
-                          className="flex min-w-0 flex-1 items-center gap-3 disabled:cursor-not-allowed"
+                          className="flex min-w-0 flex-1 items-center gap-3 disabled:cursor-not-allowed pointer-coarse:min-h-11"
                         >
                           {isMissing ? <AlertCircle className="w-5 h-5 flex-shrink-0" /> : <Download className="w-5 h-5 flex-shrink-0" />}
                           <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">{label}</span>
@@ -1696,7 +1696,7 @@ export default function DocumentRequests({
                             onClick={() => openInNewTab(buildPreviewPageUrl({ type: 'attachment', id: selectedOutgoingDoc.id, name: label, attachmentId: attachment.id }))}
                             title="Deschide"
                             aria-label={`Deschide ${label}`}
-                            className="rounded-[var(--radius-plate)] p-2 text-ink-soft hover:bg-paper-sunk hover:text-ink"
+                            className="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-plate)] p-2 text-ink-soft hover:bg-paper-sunk hover:text-ink pointer-coarse:h-11 pointer-coarse:w-11"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
@@ -1716,7 +1716,7 @@ export default function DocumentRequests({
                     setRequestToDelete(selectedOutgoingDoc)
                     setSelectedOutgoingDoc(null)
                   }}
-                  className="inline-flex items-center justify-center gap-2 rounded-[var(--radius-plate)] border border-[var(--sg-danger)] bg-white px-3 py-2 text-sm font-medium text-[var(--sg-danger)] hover:bg-[var(--sg-danger-soft)]"
+                  className="inline-flex items-center justify-center gap-2 rounded-[var(--radius-plate)] border border-[var(--sg-danger)] bg-white px-3 py-2 text-sm font-medium text-[var(--sg-danger)] hover:bg-[var(--sg-danger-soft)] pointer-coarse:min-h-11"
                 >
                   <Trash2 className="w-4 h-4" />
                   Șterge documentul
