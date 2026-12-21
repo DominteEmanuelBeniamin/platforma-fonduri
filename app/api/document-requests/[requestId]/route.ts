@@ -149,6 +149,18 @@ export async function PATCH(
       return NextResponse.json({ error: 'Document request is already published' }, { status: 400 })
     }
 
+    // Un document trimis clientului fără fișier nu mai are ce să arate. Se
+    // verifică doar când cererea atinge fișierele: redenumirea sau publicarea
+    // unui rând vechi, rămas fără fișier, nu e oprită. Aceeași regulă ca la
+    // creare și ca în șablon.
+    if (req.is_outgoing && (attachments !== undefined || attachment_path !== undefined)) {
+      const remainingPath = attachments !== undefined ? attachments[0]?.storage_path : attachment_path
+      if (!remainingPath?.trim()) {
+        const message = 'Trebuie atașat un fișier pentru documentul trimis clientului.'
+        return NextResponse.json({ error: message, message }, { status: 400 })
+      }
+    }
+
     const { data: projectRow, error: projectError } = await admin
       .from('projects')
       .select('title, general_consultant_id')
