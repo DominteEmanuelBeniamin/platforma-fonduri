@@ -335,7 +335,7 @@ test.describe('Flux 5 — pagina proiectului ca tabel, ca echipă', () => {
         {
           name: 'Fază publicată',
           activities: [
-            { name: 'Activitate publicată', requests: [{ name: 'Model vizibil în activitate', outgoing: true }] },
+            { name: 'Activitate publicată', assignedTo: team.senior.id, requests: [{ name: 'Model vizibil în activitate', outgoing: true }] },
             {
               name: 'Activitate nepublicată',
               visibility: 'draft',
@@ -348,6 +348,7 @@ test.describe('Flux 5 — pagina proiectului ca tabel, ca echipă', () => {
           visibility: 'draft',
           activities: [{
             name: 'Altă activitate publicată',
+            assignedTo: team.senior.id,
             requests: Array.from({ length: 3 }, (_, i) => ({ name: `Model din faza nepublicată ${i}`, outgoing: true })),
           }],
         },

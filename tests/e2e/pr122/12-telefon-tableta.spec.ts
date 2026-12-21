@@ -7,6 +7,8 @@ import { TemplateEditorPage } from '../pages/TemplateEditorPage'
 import { AssigneePicker } from '../pages/AssigneePicker'
 import { DatePickerPanel, dayString, midNextMonth, todayIn } from '../pages/DatePicker'
 import { ClientUploadDialog } from '../pages/ClientUploadDialog'
+import { RequestForm } from '../pages/RequestForm'
+import { addSentDocument, documentsNamed, must, onlyDocument, projectSeed, sentWindow, sha, storedSha, sweepProjectStorage, testFile } from './document-trimis'
 import type { Locator, Page } from '@playwright/test'
 import type { Team } from './fixtures'
 
@@ -199,4 +201,155 @@ test.describe('Flux 12 — telefon și tabletă', () => {
       .toBe(page.viewportSize()!.width >= 768 ? 'lipit' : 'derulat odată cu pagina')
     await noHorizontalScroll(page)
   })
+})
+
+// ─── Flux 15, partea cu atingere: „Document de trimis” din proiect (#148) ────
+
+const SIGNING = 'Semnarea contractului'
+
+/** Ce iese din ecran sau din dialog, cu tot cu text. */
+async function outside(scope: Locator, viewportWidth: number) {
+  return scope.evaluate((root, width) => [root, ...root.querySelectorAll<HTMLElement>('*')]
+    .filter(el => el.checkVisibility() && !el.closest('.sr-only'))
+    .map(el => ({ el, box: el.getBoundingClientRect() }))
+    .filter(({ box }) => box.width > 0 && box.height > 0 && (box.left < -0.5 || box.right > width + 0.5))
+    .map(({ el, box }) => `${el.tagName} ${(el.textContent ?? '').trim().slice(0, 40)} ${Math.round(box.left)}→${Math.round(box.right)}`), viewportWidth)
+}
+
+/** Textele tăiate: conținut mai lat decât cutia lui, fără să fie prescurtat intenționat. */
+async function clipped(scope: Locator) {
+  return scope.evaluate(root => [...root.querySelectorAll<HTMLElement>('*')]
+    .filter(el => el.checkVisibility() && !el.closest('.sr-only') && el.children.length === 0 && !/truncate|line-clamp/.test(el.className?.toString() ?? ''))
+    .filter(el => el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline' && !(el instanceof HTMLInputElement))
+    .map(el => `${el.tagName} ${(el.textContent ?? '').trim().slice(0, 40)}`))
+}
+
+test.describe('Flux 15 — document de trimis, cu degetul', () => {
+  test.afterEach(async ({ seeds }) => {
+    for (const id of seeds.projects) await sweepProjectStorage(id)
+  })
+
+  test('J1: consultantul îl adaugă și clientul îl descarcă, doar cu degetul', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'deget'))
+    seeds.projects.add(project.id)
+    const activityId = project.activities.get(SIGNING)!
+    const page = await as(team.junior)
+    const table = new ProjectTablePage(page)
+    await table.goto(project.id)
+    await table.activity(activityId).getByRole('button', { name: `Extinde activitatea ${SIGNING}` }).tap()
+    await table.activity(activityId).getByRole('button', { name: 'Adaugă cerere de document nouă' }).tap()
+    const form = new RequestForm(page)
+    await expect(form.root).toBeVisible()
+    // Căsuța e mică; se apasă tot rândul ei, deci el se măsoară.
+    const row = form.outgoing.locator('xpath=ancestor::label')
+    const targets = async () => (await smallTargets(form.root)).filter(target => !target.startsWith('INPUT '))
+    expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    expect(await targets(), 'nebifat').toEqual([])
+    for (const type of await form.types.all()) expect((await type.locator('xpath=ancestor::label').boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await noHorizontalScroll(page)
+
+    const before = (await form.outgoing.boundingBox())!
+    await row.tap()
+    await expect(form.outgoing).toBeChecked()
+    await page.waitForTimeout(400)
+    const after = (await form.outgoing.boundingBox())!
+    expect(Math.abs(after.y - before.y), 'bifa fuge de sub deget').toBeLessThanOrEqual(4)
+    expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(4)
+
+    const name = 'Model de contract ' + tag()
+    const description = 'Citește contractul.\nSemnează fiecare pagină.'
+    const files = [testFile('Contract.pdf'), testFile('Anexa 1.docx')]
+    await form.name.tap()
+    await form.name.fill(name)
+    await form.description.tap()
+    await form.description.fill(description)
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), form.fileButton.tap()])
+    await chooser.setFiles(files)
+    await expect(form.removeFile('Anexa 1.docx')).toBeVisible()
+    expect(await targets(), 'completat').toEqual([])
+    await noHorizontalScroll(page)
+    await form.submit.tap()
+    await form.expectClosed()
+    await expect(page.getByText('Documentul a fost adăugat în pregătire. Publică-l ca să-l vadă clientul.').first()).toBeVisible()
+
+    const doc = onlyDocument(project.id, name)
+    expect(doc).toMatchObject({ is_outgoing: true, activity_id: activityId, requirement_type: 'optional', is_mandatory: false, deadline: null, visibility: 'draft', description })
+    for (const [i, file] of files.entries()) expect(await storedSha(doc.files[i].path)).toBe(sha(file.buffer))
+    await expect(table.request(doc.id).getByText('De trimis', { exact: true })).toBeVisible()
+    await expect(table.request(doc.id)).toContainText('2 fișiere')
+    expect(await smallTargets(table.request(doc.id)), 'rândul la echipă').toEqual([])
+    await noHorizontalScroll(page)
+    await must(team.junior, 'PATCH', `/api/document-requests/${doc.id}`, { visibility: 'published' })
+
+    const clientPage = await as(team.client)
+    const client = new ProjectTablePage(clientPage)
+    await client.goto(project.id)
+    await client.activity(activityId).getByRole('button', { name: `Extinde activitatea ${SIGNING}` }).tap()
+    const clientRow = client.request(doc.id)
+    await expect(clientRow.getByText('De la consultant', { exact: true })).toBeVisible()
+    await expect(clientRow.getByRole('button', { name: /Încarcă/ })).toHaveCount(0)
+    expect(await smallTargets(clientRow), 'rândul la client').toEqual([])
+    await noHorizontalScroll(clientPage)
+    await clientRow.getByRole('button', { name, exact: true }).tap()
+    const window = sentWindow(clientPage, name)
+    expect(await window.locator('p.whitespace-pre-wrap').innerText()).toBe(description)
+    expect(await smallTargets(window), 'fișa la client').toEqual([])
+    for (const file of files) {
+      const [download] = await Promise.all([clientPage.waitForEvent('download'), window.getByRole('button', { name: new RegExp(`^${file.name}`) }).tap()])
+      const chunks: Buffer[] = []
+      for await (const chunk of await download.createReadStream()) chunks.push(chunk as Buffer)
+      expect(sha(Buffer.concat(chunks)), file.name).toBe(sha(file.buffer))
+    }
+  })
+
+  for (const width of [360, 320]) {
+    test(`J2: formularul și tabelul încap la ${width}px`, async ({ team, as, seeds }) => {
+      test.skip(test.info().project.name.startsWith('tableta'), 'lățimile sunt de telefon')
+      const project = await seedProject(projectSeed(team, 'ingust'))
+      seeds.projects.add(project.id)
+      const activityId = project.activities.get(SIGNING)!
+      const long = 'Declarație pe propria răspundere privind neîncadrarea în situațiile de excludere'
+      const sent = await addSentDocument(project, SIGNING, { name: long, description: 'Completează datele firmei și semnează pe fiecare pagină.', files: [testFile(long + '.pdf'), testFile('Anexa.docx')] })
+      const page = await as(team.junior)
+      await page.setViewportSize({ width, height: 640 })
+      const table = new ProjectTablePage(page)
+      await table.goto(project.id)
+      await table.activity(activityId).getByRole('button', { name: `Extinde activitatea ${SIGNING}` }).tap()
+      await expect(table.request(sent.id)).toBeVisible()
+      await noHorizontalScroll(page)
+      expect(await outside(table.group('Contractare'), width), 'tabelul echipei').toEqual([])
+      expect(await clipped(table.group('Contractare')), 'text tăiat în tabelul echipei').toEqual([])
+
+      const form = await RequestForm.openIn(page, table.activity(activityId))
+      const check = async (state: string) => {
+        expect(await outside(form.root, width), state).toEqual([])
+        expect(await clipped(form.root), `text tăiat, ${state}`).toEqual([])
+        expect(await form.root.evaluate(el => el.scrollWidth - el.clientWidth), `derulare laterală în formular, ${state}`).toBeLessThanOrEqual(0)
+        const box = (await form.root.boundingBox())!
+        expect(box.y, state).toBeGreaterThanOrEqual(0)
+        expect(box.y + box.height, state).toBeLessThanOrEqual(640)
+      }
+      await check('nebifat')
+      await form.outgoing.check()
+      await expect(form.needsFile).toBeVisible()
+      await check('bifat, fără fișier')
+      await form.name.fill(long)
+      await form.files.setInputFiles([testFile(long + '.pdf'), testFile('Program cu nume lung.exe')])
+      await expect(form.root.getByText(/Tip de fișier nepermis/)).toBeVisible()
+      await check('cu un fișier și o eroare')
+      await form.submit.tap()
+      await form.expectClosed()
+      expect(documentsNamed(project.id, long)).toHaveLength(2)
+      await noHorizontalScroll(page)
+
+      const clientPage = await as(team.client)
+      await clientPage.setViewportSize({ width, height: 640 })
+      const client = new ProjectTablePage(clientPage)
+      await client.goto(project.id)
+      await client.activity(activityId).getByRole('button', { name: `Extinde activitatea ${SIGNING}` }).tap()
+      await expect(client.request(sent.id)).toBeVisible()
+      await noHorizontalScroll(clientPage)
+      expect(await outside(client.group('Contractare'), width), 'tabelul clientului').toEqual([])
+    })
+  }
 })
