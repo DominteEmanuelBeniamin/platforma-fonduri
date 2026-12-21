@@ -382,6 +382,40 @@ test.describe('Flux 15 A — adăugarea', () => {
     for (const name of names) await expect(table.request(onlyDocument(project.id, name).id)).toBeVisible()
   })
 
+  test('A13: două documente la rând rămân amândouă, chiar dacă prima reîncărcare a listei sosește ultima', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'suprapuse'))
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    const scope = table.activity(project.activities.get(ACTIVITY)!)
+    const names = ['Primul ' + tag(), 'Al doilea ' + tag()]
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    let reloads = 0
+    let late = () => {}
+    const delivered = new Promise<void>(resolve => { late = resolve })
+    await page.route(/\/api\/projects\/[^/]+\/document-requests$/, async route => {
+      if (route.request().method() !== 'GET' || reloads++ > 0) return route.fallback()
+      // Citită înainte de al doilea document, dar livrată după reîncărcarea lui.
+      const response = await route.fetch()
+      await held
+      await route.fulfill({ response })
+      late()
+    })
+    for (const name of names) {
+      const form = await RequestForm.openIn(page, scope)
+      await fillSent(form, name, [testFile('Fișier.pdf')])
+      await form.submit.click()
+      await form.expectClosed()
+      await expect.poll(() => reloads).toBeGreaterThan(names.indexOf(name))
+    }
+    for (const name of names) await expect(table.request(onlyDocument(project.id, name).id)).toBeVisible()
+    release()
+    await delivered
+    await page.waitForTimeout(700)
+    for (const name of names) await expect(table.request(onlyDocument(project.id, name).id)).toBeVisible()
+  })
+
   for (const [step, pattern, method] of [
     ['pregătirea încărcării', '**/document-requests/attachment/init', 'POST'],
     ['încărcarea', '**/storage/v1/object/upload/sign/**', 'PUT'],
@@ -1000,6 +1034,30 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     }
     expect(after.attachment_path).toBe(before.attachment_path)
     expect((await downloadSha(team.client, sent.id, after.files[1].id)).sha).toBe(sha(again.buffer))
+  })
+
+  test('F9: și la un document făcut cu „Trimite documente”, fișierul dispărut rămâne marcat după modificare', async ({ team, as, seeds }) => {
+    const { project, sent } = await seedWithClientDocument(team, 'trimis-vechi', { name: 'Trimis din antet' })
+    seeds.projects.add(project.id)
+    const lost = onlyDocument(project.id, 'Trimis din antet').files[0].path
+    // „Trimite documente” scrie fișierul doar pe cerere, fără rând în lista de atașamente.
+    sql(`delete from document_requirement_attachments where document_requirement_id=${q(sent.id)}`)
+    await service.storage.from('project-files').remove([lost])
+    expect((await downloadSha(team.client, sent.id)).status).toBe(404)
+
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    await table.request(sent.id).hover()
+    const form = await openEdit(page, 'Trimis din antet')
+    await expect(form.root.getByText('Indisponibil', { exact: true })).toBeVisible()
+    const added = testFile('Nou.pdf')
+    await form.files.setInputFiles([added])
+    await form.submit.click()
+    await form.expectClosed()
+    const doc = onlyDocument(project.id, 'Trimis din antet')
+    expect(doc.files.map(file => file.path)).toEqual([doc.attachment_path, lost])
+    expect(sql(`select string_agg((missing_at is not null)::text, ',' order by order_index) from document_requirement_attachments where document_requirement_id=${q(sent.id)}`)).toBe('false,true')
+    expect((await downloadSha(team.client, sent.id)).sha).toBe(sha(added.buffer))
   })
 
   test('F6: șters cu cuvântul „sterge”, dispare la echipă și la client, dar rămâne în audit', async ({ team, as, seeds }) => {

@@ -594,19 +594,25 @@ function ProjectDetailsContent() {
     } finally { setDuplicatingId(null) }
   }
 
+  // Două salvări una după alta pornesc două reîncărcări; un răspuns mai vechi,
+  // sosit ultimul, ar scoate din tabel documentul abia adăugat.
+  const docsRefreshRef = useRef(0)
   const refreshDocs = async () => {
     if (!projectId) return
+    const turn = ++docsRefreshRef.current
     try {
       const res = await apiFetch(`/api/projects/${projectId}/document-requests`)
-      if (res.ok) {
-        setAllDocRequests((await res.json()).requests || [])
+      const requests = res.ok ? (await res.json()).requests || [] : null
+      if (turn !== docsRefreshRef.current) return
+      if (requests) {
+        setAllDocRequests(requests)
         setDocumentsError(null)
       } else {
         setDocumentsError('Reîncearcă încărcarea documentelor.')
       }
     } catch (e) {
       console.error(e)
-      setDocumentsError('Reîncearcă încărcarea documentelor.')
+      if (turn === docsRefreshRef.current) setDocumentsError('Reîncearcă încărcarea documentelor.')
     }
   }
 

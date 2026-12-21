@@ -288,9 +288,13 @@ export async function PATCH(
 
     // Lista de fișiere se rescrie întreagă la salvare. La un document trimis,
     // un fișier despre care știm că lipsește din storage rămâne marcat și după
-    // rescriere; altfel clientul l-ar vedea din nou ca bun de descărcat.
+    // rescriere; altfel clientul l-ar vedea din nou ca bun de descărcat. Cele
+    // făcute cu „Trimite documente” își țin fișierul doar pe rândul cererii.
     const missingFile = (attachment: { storage_path: string } | undefined) => req.is_outgoing
-      ? (req.document_requirement_attachments ?? []).find(known => known.missing_at && known.storage_path === attachment?.storage_path.trim())
+      ? [
+          ...(req.document_requirement_attachments ?? []),
+          { storage_path: req.attachment_path, missing_at: req.attachment_missing_at, missing_checked_at: req.attachment_missing_checked_at },
+        ].find(known => known.missing_at && known.storage_path === attachment?.storage_path.trim())
       : undefined
 
     // Construiește obiectul de update (doar câmpurile trimise)
