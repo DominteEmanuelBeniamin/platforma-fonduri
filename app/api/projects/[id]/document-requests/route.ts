@@ -128,6 +128,9 @@ export async function GET(
     const unnotifiedReviewRequestIds = new Set(reviewSelection.candidates.map(candidate => candidate.requestId))
     const requests = rows.map((row: any) => ({
       ...row,
+      // Baza nu garantează ordinea: un fișier marcat „lipsă” ajungea la coadă, iar
+      // următoarea salvare îl rescria acolo.
+      attachments: [...(row.attachments ?? [])].sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0)),
       // Clientul vede că cererea e închisă, nu și cine a închis-o (#109).
       ...(access.profile.role === 'client' ? { closed_by: null, closer: null } : {}),
       latest_rejection: latestRejections.get(row.id) ?? null,

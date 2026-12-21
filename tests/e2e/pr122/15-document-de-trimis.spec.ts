@@ -1381,6 +1381,11 @@ test.describe('Flux 15 J — lățimi, tastatură, accesibilitate', () => {
     await expect(add).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(form.root).toBeVisible()
+    // Deschis din tastatură, „Închide” își arată o clipă tooltip-ul, iar primul
+    // Escape îl închide pe el, nu dialogul (TooltipLayer). Îl lăsăm să treacă.
+    await expect(form.root.getByRole('button', { name: 'Închide' })).toBeFocused()
+    await page.waitForTimeout(150)
+    await expect(page.locator('[data-tooltip-state="open"]')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await form.expectClosed()
     await expect(add).toBeFocused()
