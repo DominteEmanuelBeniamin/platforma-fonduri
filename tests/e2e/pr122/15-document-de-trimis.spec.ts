@@ -1031,6 +1031,7 @@ test.describe('Flux 15 H — șabloane și copii', () => {
     await expect(row.getByText('De trimis', { exact: true })).toBeVisible()
     await expect(table.activityLine(activityId).locator('[data-sent-count]')).toHaveAttribute('data-sent-count', '1')
     await expect(table.group(SENT_GROUP)).not.toContainText('Model din șablon')
+    await expect(table.group(SENT_GROUP)).toContainText('Documentele puse într-o activitate stau sub ea.')
   })
 
   test('H2: propagarea unei schimbări din șablon nu atinge documentul adăugat manual', async ({ team, seeds }) => {

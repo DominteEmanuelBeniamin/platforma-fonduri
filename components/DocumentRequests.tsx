@@ -1134,7 +1134,7 @@ export default function DocumentRequests({
           <div style={{ '--sent-cols': sentColumns } as CSSProperties}>
             {shownOutgoingDocs.length === 0 ? (
               <p className="px-3 py-3 text-sm text-ink-soft">
-                {outgoingDocs.length > 0 ? 'Clientul vede toate documentele trimise.' : isClient ? 'Niciun document publicat de consultant încă.' : canChange ? 'Niciun document trimis încă. Trimite-le cu „Trimite documente”, sus.' : 'Niciun document trimis încă.'}
+                {outgoingDocs.length > 0 ? 'Clientul vede toate documentele trimise.' : isClient ? 'Niciun document publicat de consultant încă.' : projectSentDocs.length > 0 ? 'Documentele puse într-o activitate stau sub ea. Aici apar cele trimise pentru tot proiectul.' : canChange ? 'Niciun document trimis încă. Trimite-le cu „Trimite documente”, sus.' : 'Niciun document trimis încă.'}
               </p>
             ) : (
               <>
@@ -1506,7 +1506,7 @@ export default function DocumentRequests({
                     <span aria-hidden="true" className={`pointer-events-none absolute inset-y-0 -left-2 border-l ${treeLeft}`} style={TREE_LINE} />
                   )}
                   <div className={`relative grid gap-x-2 gap-y-1.5 px-1 py-2 @min-[50rem]:grid-cols-(--req-cols) @min-[50rem]:gap-0 @min-[50rem]:p-0 ${selectable ? 'grid-cols-[auto_minmax(0,1fr)_auto]' : 'grid-cols-[minmax(0,1fr)_auto]'}`}>
-                    <span aria-hidden="true" className={`pointer-events-none absolute -left-2 top-0 h-[1.15rem] w-2.5 rounded-bl-[6px] border-b border-l @min-[50rem]:h-1/2 @min-[50rem]:w-3 ${treeLeft}`} style={TREE_LINE} />
+                    <span aria-hidden="true" className={`pointer-events-none absolute -left-2 top-0 h-[1.15rem] w-2.5 rounded-bl-[6px] border-b border-l @max-[50rem]:pointer-coarse:h-[1.9rem] @min-[50rem]:h-1/2 @min-[50rem]:w-3 ${treeLeft}`} style={TREE_LINE} />
                     {selectable && (
                       <RowCheckbox
                         selectKey={`request:${doc.id}`}
@@ -1517,13 +1517,13 @@ export default function DocumentRequests({
                       />
                     )}
                     <div className="flex min-w-0 items-start gap-1.5 @min-[50rem]:col-span-2 @min-[50rem]:items-center @min-[50rem]:py-1.5 @min-[50rem]:pl-9 @min-[50rem]:pr-2">
-                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-ink-faint @min-[50rem]:mt-0" aria-hidden="true" />
+                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-ink-faint @max-[50rem]:pointer-coarse:mt-3.5 @min-[50rem]:mt-0" aria-hidden="true" />
                       <div className="min-w-0">
                         <button
                           type="button"
                           data-tooltip={isClient ? 'Vezi și descarcă documentul' : 'Vezi documentul'}
                           onClick={e => { e.stopPropagation(); setSelectedOutgoingDoc(doc) }}
-                          className="min-w-0 break-words text-left text-[13px] leading-snug text-ink hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                          className="min-w-0 break-words text-left text-[13px] leading-snug text-ink hover:underline pointer-coarse:-mb-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                         >
                           {doc.name}
                         </button>

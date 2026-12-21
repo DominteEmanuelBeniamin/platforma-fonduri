@@ -278,6 +278,10 @@ test.describe('Flux 15 — document de trimis, cu degetul', () => {
     await expect(table.request(doc.id).getByText('De trimis', { exact: true })).toBeVisible()
     await expect(table.request(doc.id)).toContainText('2 fișiere')
     expect(await smallTargets(table.request(doc.id)), 'rândul la echipă').toEqual([])
+    // Iconița și numele stau pe aceeași linie, oricât de mare e ținta numelui.
+    const middle = async (part: Locator) => { const box = (await part.boundingBox())!; return box.y + box.height / 2 }
+    const label = table.request(doc.id).getByRole('button', { name, exact: true })
+    expect(Math.abs(await middle(label) - await middle(table.request(doc.id).locator('svg').first())), 'iconița față de nume').toBeLessThanOrEqual(3)
     await noHorizontalScroll(page)
     await must(team.junior, 'PATCH', `/api/document-requests/${doc.id}`, { visibility: 'published' })
 
