@@ -1353,6 +1353,32 @@ test.describe('Flux 15 G — coloana „Documente”', () => {
     await must(team.senior, 'PATCH', `/api/document-requests/${onlyDocument(project.id, name).id}`, { visibility: 'published' })
     expect({ staff: await read(staff), client: await read(client) }).toEqual(before)
   })
+
+  test('G3: o activitate finalizată rămâne la vedere cât are un document netrimis', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'finalizata', {
+      phases: [{ name: PHASE, activities: [
+        { name: ACTIVITY, assignedTo: team.senior.id, deadline: FAR, status: 'completed', requests: [{ name: 'Certificat', deadline: FAR, status: 'approved' }] },
+        { name: 'Încă în lucru', assignedTo: team.senior.id, deadline: FAR },
+      ] }],
+    }))
+    seeds.projects.add(project.id)
+    const sent = await addSentDocument(project, ACTIVITY, { name: 'Model netrimis', visibility: 'draft' })
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    await expect(table.showFinal).not.toBeChecked()
+    await expect(table.request(sent.id)).toContainText('De trimis')
+
+    // Publicat, nu mai e nimic de făcut: se ascunde odată cu activitatea, ca până acum.
+    await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, { visibility: 'published' })
+    for (const account of [team.senior, team.client]) {
+      const own = account === team.senior ? page : await as(account)
+      const view = await openProject(own, project, 'Încă în lucru')
+      await expect(view.activity(project.activities.get(ACTIVITY)!)).toHaveCount(0)
+      await view.showFinal.check()
+      await view.expandActivity(project.activities.get(ACTIVITY)!, ACTIVITY)
+      await expect(view.request(sent.id)).toBeVisible()
+    }
+  })
 })
 
 // ─── H. Șabloane și copii ────────────────────────────────────────────────────

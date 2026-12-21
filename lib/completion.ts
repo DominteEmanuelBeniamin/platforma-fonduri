@@ -14,6 +14,7 @@ type RequestLike = {
   name?: string | null
   status?: string | null
   is_outgoing?: boolean | null
+  visibility?: string | null
   deleted_at?: string | null
   activity_id?: string | null
 }
@@ -41,10 +42,11 @@ export const isRequestFinal = (request: Pick<RequestLike, 'status' | 'is_outgoin
 /**
  * Nu mai așteaptă nimic: e finalizată, sau e un document trimis clientului
  * (care nu așteaptă nimic de la el). Asta decide dacă o activitate finalizată
- * se ascunde cu totul.
+ * se ascunde cu totul. Un document încă în pregătire așteaptă să fie trimis:
+ * rândul lui stă doar sub activitate (#148), deci ascuns odată cu ea s-ar uita.
  */
-const waitsForNothing = (request: Pick<RequestLike, 'status' | 'is_outgoing'>): boolean =>
-  !!request.is_outgoing || isRequestFinal(request)
+const waitsForNothing = (request: Pick<RequestLike, 'status' | 'is_outgoing' | 'visibility'>): boolean =>
+  request.is_outgoing ? request.visibility !== 'draft' : isRequestFinal(request)
 
 /**
  * Pe `status`, nu și pe `completed_at`: după #109 baza ține cele două legate

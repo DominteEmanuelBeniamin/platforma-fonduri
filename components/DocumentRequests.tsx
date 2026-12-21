@@ -887,7 +887,7 @@ export default function DocumentRequests({
       if (res.status === 409 && editingRequest && Array.isArray(data?.attachments)) {
         // Un coleg a schimbat fișierele: formularul rămâne deschis, cu ce s-a
         // scris și cu fișierele noi, peste lista de acum.
-        setEditingRequest({ ...editingRequest, attachments: data.attachments })
+        setEditingRequest({ ...editingRequest, attachments: data.attachments, attachment_path: data.attachments[0]?.storage_path ?? null })
         setTemplateAttachments(data.attachments)
         setTemplateAttachmentsTouched(false)
         showToast('Fișierele documentului s-au schimbat între timp. Verifică lista din formular și salvează din nou.', 'warning')
