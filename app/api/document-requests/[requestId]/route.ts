@@ -286,6 +286,13 @@ export async function PATCH(
       }
     }
 
+    // Lista de fișiere se rescrie întreagă la salvare. La un document trimis,
+    // un fișier despre care știm că lipsește din storage rămâne marcat și după
+    // rescriere; altfel clientul l-ar vedea din nou ca bun de descărcat.
+    const missingFile = (attachment: { storage_path: string } | undefined) => req.is_outgoing
+      ? (req.document_requirement_attachments ?? []).find(known => known.missing_at && known.storage_path === attachment?.storage_path.trim())
+      : undefined
+
     // Construiește obiectul de update (doar câmpurile trimise)
     const updatePayload: Record<string, any> = {}
     if (name !== undefined) updatePayload.name = name
@@ -308,8 +315,8 @@ export async function PATCH(
       const firstAttachment = attachments[0]
       updatePayload.attachment_path = firstAttachment?.storage_path || null
       updatePayload.attachment_original_name = firstAttachment?.original_name || null
-      updatePayload.attachment_missing_at = null
-      updatePayload.attachment_missing_checked_at = null
+      updatePayload.attachment_missing_at = missingFile(firstAttachment)?.missing_at ?? null
+      updatePayload.attachment_missing_checked_at = missingFile(firstAttachment)?.missing_checked_at ?? null
     }
 
     if (isPublishing) updatePayload.visibility = 'published'
@@ -399,6 +406,8 @@ export async function PATCH(
             source_template_attachment_id: typeof attachment.source_template_attachment_id === 'string'
               ? attachment.source_template_attachment_id
               : null,
+            missing_at: missingFile(attachment)?.missing_at ?? null,
+            missing_checked_at: missingFile(attachment)?.missing_checked_at ?? null,
             created_by: access.profile.id,
           })))
         if (insertAttachmentsError) throw insertAttachmentsError

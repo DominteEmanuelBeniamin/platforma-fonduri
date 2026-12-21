@@ -463,11 +463,14 @@ export default function DocumentRequests({
   // fost puse: cele dintr-o activitate (de obicei venite din șablon) sub
   // activitatea lor, cele trimise direct din proiect în grupul „Documente
   // trimise clientului”. Un document apare într-un singur loc.
-  const outgoingDocs = useMemo(() => {
-    return (externalRequests ?? internalRequests).filter((r: any) =>
-      r.is_outgoing && !r.deleted_at && (activityId ? r.activity_id === activityId : !r.activity_id)
-    )
-  }, [externalRequests, internalRequests, activityId])
+  const projectSentDocs = useMemo(
+    () => (externalRequests ?? internalRequests).filter((r: any) => r.is_outgoing && !r.deleted_at),
+    [externalRequests, internalRequests],
+  )
+  const outgoingDocs = useMemo(
+    () => projectSentDocs.filter((r: any) => activityId ? r.activity_id === activityId : !r.activity_id),
+    [projectSentDocs, activityId],
+  )
 
   useEffect(() => {
     if (!autoOpenRequestId) return
@@ -734,7 +737,7 @@ export default function DocumentRequests({
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
       if (res.status === 404) {
-        setMissingAttachments(prev => new Set(prev).add(requestId))
+        setMissingAttachments(prev => new Set(prev).add(requestId).add(attachmentId ?? requestId))
         await fetchRequests()
       }
       showToast('Nu am putut descărca modelul. Reîncearcă.', 'error')
@@ -780,6 +783,7 @@ export default function DocumentRequests({
     if (submittingRef.current) return
     submittingRef.current = true
     setSubmitting(true)
+    let createdId: string | null = null
 
     try {
       let uploadedAttachments: { storage_path: string; original_name: string | null; mime_type?: string | null; file_size?: number | null }[] | undefined =
@@ -829,6 +833,13 @@ export default function DocumentRequests({
         }
       }
 
+      // Primul fișier spune dacă documentul e disponibil, deci cele care lipsesc
+      // din storage trec la coadă.
+      if (outgoing && uploadedAttachments) {
+        const missing = new Set(templateAttachments.filter(item => item.missing_at).map(item => item.storage_path))
+        uploadedAttachments.sort((a, b) => Number(missing.has(a.storage_path)) - Number(missing.has(b.storage_path)))
+      }
+
       const requestBody: Record<string, unknown> = {
         name: name.trim(),
         description: description.trim() || null,
@@ -860,18 +871,23 @@ export default function DocumentRequests({
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data?.error || (editingRequest ? 'Update request failed' : 'Create request failed'))
 
+      if (!editingRequest && typeof data?.id === 'string') createdId = data.id
       closeRequestForm()
       if (outgoing && !editingRequest) {
         showToast('Documentul a fost adăugat în pregătire. Publică-l ca să-l vadă clientul.', 'success')
       }
-      await fetchRequests()
-      if (outgoing && !editingRequest && !activityId && typeof data?.id === 'string') onSentCreated?.(data.id)
     } catch {
       showToast(outgoing ? 'Nu am putut salva documentul. Reîncearcă.' : 'Nu am putut salva cererea. Reîncearcă.', 'error')
+      return
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
+
+    // Lista se reîncarcă după ce formularul e liber: cineva care îl redeschide
+    // imediat, pentru încă un document, nu așteaptă reîncărcarea.
+    await fetchRequests()
+    if (outgoing && createdId && !activityId) onSentCreated?.(createdId)
   }
 
   // Trimite documente către client: fiecare fișier devine o intrare is_outgoing.
@@ -1667,7 +1683,8 @@ export default function DocumentRequests({
                 </h4>
                 <div className="space-y-2">
                   {getRequestAttachments(selectedOutgoingDoc).map((attachment, index) => {
-                    const isMissing = Boolean(attachment.missing_at || missingAttachments.has(selectedOutgoingDoc.id))
+                    // Pe fișier, nu pe document: unul lipsă nu le blochează pe celelalte.
+                    const isMissing = Boolean(attachment.missing_at || missingAttachments.has(attachment.id ?? selectedOutgoingDoc.id))
                     const label = attachment.original_name || attachment.storage_path.split('/').pop() || `Document ${index + 1}`
 
                     return (
@@ -1784,7 +1801,7 @@ export default function DocumentRequests({
         files={sendFiles}
         fileStats={sendFileStats}
         submitting={sendSubmitting}
-        outgoingDocs={outgoingDocs}
+        outgoingDocs={projectSentDocs}
         onClose={closeSendDoc}
         onSubmit={handleSendDocument}
         onPickFiles={processSendFiles}

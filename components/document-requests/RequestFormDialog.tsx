@@ -79,7 +79,9 @@ export default function RequestFormDialog({
   const openerRef = useRef<HTMLElement | null>(null)
 
   const hasFiles = templateFiles.length > 0 || templateAttachments.length > 0
-  const needsFile = outgoing && !hasFiles
+  // Un fișier dispărut din storage rămâne în listă, dar clientul n-are ce descărca.
+  const missingFiles = outgoing && templateAttachments.some(attachment => attachment.missing_at)
+  const needsFile = outgoing && templateFiles.length === 0 && templateAttachments.every(attachment => attachment.missing_at)
   const canSubmit = !submitting && !!draftName.trim() && !needsFile
 
   const copy = outgoing
@@ -286,6 +288,7 @@ export default function RequestFormDialog({
                   <div key={attachment.id} className="flex items-center gap-2 text-xs text-ink-soft">
                     <Paperclip className="w-3.5 h-3.5 text-ink-faint flex-shrink-0" aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate">{label}</span>
+                    {outgoing && attachment.missing_at && <span className="shrink-0 font-semibold text-[var(--sg-warn)]">Indisponibil</span>}
                     <button data-tooltip="Scoate fișierul din listă"
                       type="button"
                       aria-label={`Elimină ${label}`}
@@ -321,11 +324,11 @@ export default function RequestFormDialog({
             </div>
           )}
           {templateFileError && <FeedbackMessage variant="error" className="text-xs"><span className="whitespace-pre-line">{templateFileError}</span></FeedbackMessage>}
-          {editing?.attachment_missing_at && (
+          {(outgoing ? missingFiles : editing?.attachment_missing_at) && (
             <div className="flex items-center gap-2 text-xs text-[var(--sg-warn)]">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{outgoing
-                ? 'Fișierul existent nu mai e disponibil. Elimină-l și alege altul.'
+                ? 'Fișierul marcat „Indisponibil” nu mai există. Elimină-l și alege altul.'
                 : 'Modelul existent este indisponibil. Alege un fișier nou pentru înlocuire.'}</span>
             </div>
           )}
