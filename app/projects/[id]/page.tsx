@@ -84,6 +84,7 @@ import { buildSearchIndex, type SearchResult } from '@/lib/projectSearch'
 import { buildProjectChatHref } from '@/lib/project-chat-links'
 import { clientHiddenReason, isClientVisibleActivity, isClientVisibleDocument, isClientVisiblePhase } from '@/lib/client-visibility'
 import { clientVisibilitySummary, notVisibleFilter } from '@/lib/client-visibility-summary'
+import { activitySentDocuments, sentDocumentsLabel } from '@/lib/sent-document'
 import { ClientVisibilityCount } from '@/components/project-table/ClientVisibilityCount'
 import { publishBlockers } from '@/lib/publish-rules'
 import { serverMessage, transitionFailureVariant } from '@/lib/api-error'
@@ -1039,6 +1040,19 @@ function ProjectDetailsContent() {
    *  generale”). Cel pus într-o activitate stă sub activitatea lui. */
   const isSentDocument = (id: string | null | undefined) =>
     !!id && allDocRequests.some((r: any) => r.id === id && r.is_outgoing && !(r.activity?.id ?? r.activity_id))
+
+  // Un document de trimis adăugat din „Cereri generale” stă în celălalt grup:
+  // îl deschidem și ducem la rând. Tabelul filtrat pe „Cereri generale” trece
+  // pe grupul nou; cel care arată tot proiectul rămâne nefiltrat.
+  const showCreatedSentDocument = (requestId: string) => {
+    if (focusedPhaseId === GENERAL_ID) {
+      setActivePhaseId(SENT_ID)
+      focusPhase(SENT_ID)
+    } else {
+      openGroups(SENT_ID)
+    }
+    revealTarget(`request-${requestId}`)
+  }
 
   const handleSelectSent = () => {
     selectView('phases')
@@ -2333,7 +2347,9 @@ function ProjectDetailsContent() {
                       {activities.length === 0 && !canChange && (
                         <p className="px-3 py-3 text-sm text-ink-soft">{isClient ? 'Nicio activitate publicată în această fază încă.' : 'Nicio activitate în această fază.'}</p>
                       )}
-                      {shownActivities.map(activity => (
+                      {shownActivities.map(activity => {
+                        const sentCount = activitySentDocuments(activity.id, allDocRequests)
+                        return (
                         <ActivityRow
                           key={activity.id}
                           activity={activity}
@@ -2343,6 +2359,7 @@ function ProjectDetailsContent() {
                           status={statusOf(activity)}
                           completed={isActivityFinal(activity)}
                           progress={activityProgress(activity.id, allDocRequests)}
+                          sent={{ count: sentCount.total, label: sentDocumentsLabel(sentCount, isClient ? 'client' : 'team') }}
                           open={expandedActivityIds.has(activity.id)}
                           onToggle={() => handleToggleActivity(activity.id)}
                           canAssign={canChange || (projectClosed && profile?.role === 'admin')}
@@ -2430,7 +2447,8 @@ function ProjectDetailsContent() {
                             onRevealRequests={ids => reveal(...ids)}
                           />
                         </ActivityRow>
-                      ))}
+                        )
+                      })}
                       <HiddenFinalRow
                         className="border-b border-rule px-3 py-1"
                         hiddenCount={hiddenActivities.length}
@@ -2590,6 +2608,7 @@ function ProjectDetailsContent() {
                         hiddenRequestIds={hidden.requests}
                         filteredRequestIds={visibilityFilter?.requests}
                         onRevealRequests={ids => reveal(...ids)}
+                        onSentCreated={showCreatedSentDocument}
                       />
                     </div>
                   </TableGroup>

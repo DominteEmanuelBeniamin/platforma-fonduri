@@ -40,6 +40,7 @@ import { profileDisplayName } from '@/lib/profile-display'
 import { REQUIREMENT_LABELS, type RequirementType } from '@/lib/requirement-type'
 import { Signal } from '@/components/ui/Signal'
 import { canCloseRequest as isClosable, requestCloseConfirm, requestReopenConfirm } from '@/lib/completion'
+import { sentDocumentState } from '@/lib/sent-document'
 import { closedRequestClientNote, displayedRequestStatus, requestStatusInfo, type RequestStatus } from '@/lib/request-status'
 import { formatClosedDate, PROJECT_CLOSED_CLIENT_NOTE, PROJECT_CLOSED_READ_ONLY_MESSAGE } from '@/lib/project-lifecycle'
 import { ShareFileButton } from '@/components/ShareFileButton'
@@ -64,6 +65,9 @@ interface DocumentRequest {
   closed_at?: string | null
   closer?: { id: string; full_name: string | null } | null
   is_outgoing?: boolean
+  activity_id?: string | null
+  /** Activitatea cu faza ei: de ele ține dacă un document trimis se vede deja. */
+  activity?: unknown
   attachment_path: string | null
   attachment_missing_at?: string | null
   attachment_missing_checked_at?: string | null
@@ -307,11 +311,13 @@ export default function DocumentModal({
   }
 
   // Starea, din dicționarul comun (#109). Documentul trimis clientului nu e o
-  // stare de cerere, deci are cuvântul lui. Închisă din „Aprobat”, cererea se
+  // stare de cerere, deci are cuvântul lui, același ca pe rând: „De trimis”
+  // până îl vede clientul. Neutru, nu verde: nimic nu s-a finalizat. Închisă din „Aprobat”, cererea se
   // arată tot „Aprobat”.
   const statusInfo = requestStatusInfo(displayedRequestStatus(request))
-  const statusSignal = isOutgoing
-    ? { tone: 'ok' as const, label: 'Trimis clientului' }
+  const sentState = isOutgoing ? sentDocumentState(request, isAdminOrConsultant ? 'team' : 'client') : null
+  const statusSignal = sentState
+    ? { tone: 'neutral' as const, label: sentState.label }
     : { tone: statusInfo.tone, label: isAdminOrConsultant ? statusInfo.label : statusInfo.clientLabel }
 
   const [closureLoading, setClosureLoading] = useState(false)
@@ -565,9 +571,9 @@ export default function DocumentModal({
       setLocalAttachmentPath(initData.storagePath)
       setAttachmentMissing(false)
       onUpdate()
-      showToast('Modelul a fost actualizat.', 'success')
+      showToast(isOutgoing ? 'Documentul a fost actualizat.' : 'Modelul a fost actualizat.', 'success')
     } catch {
-      showToast('Nu am putut actualiza modelul. Reîncearcă.', 'error')
+      showToast(isOutgoing ? 'Nu am putut actualiza documentul. Reîncearcă.' : 'Nu am putut actualiza modelul. Reîncearcă.', 'error')
     } finally {
       if (attachmentInputRef.current) attachmentInputRef.current.value = ''
       setAttachmentActionLoading(false)
@@ -771,10 +777,13 @@ export default function DocumentModal({
               <h2 className="min-w-0 break-words text-xl font-bold leading-tight text-ink">
                 {request.name}
               </h2>
-              <Signal tone={statusSignal.tone}>{statusSignal.label}</Signal>
-              <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${requirementStyle}`}>
-                {REQUIREMENT_LABELS[requirementType]}
-              </span>
+              <span data-tooltip={sentState?.hint} className="inline-flex"><Signal tone={statusSignal.tone}>{statusSignal.label}</Signal></span>
+              {/* „Opțional” e un tip de cerință; un document trimis nu cere nimic. */}
+              {!isOutgoing && (
+                <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${requirementStyle}`}>
+                  {REQUIREMENT_LABELS[requirementType]}
+                </span>
+              )}
             </div>
             <button
               onClick={onClose}
@@ -1032,7 +1041,7 @@ export default function DocumentModal({
                 <div>
                   <h3 className="text-sm font-semibold text-ink mb-2">
                     {isOutgoing
-                      ? requestAttachments.length > 1 ? `Documente trimise clientului (${requestAttachments.length})` : 'Document trimis clientului'
+                      ? requestAttachments.length > 1 ? `Fișiere atașate (${requestAttachments.length})` : 'Fișier atașat'
                       : requestAttachments.length > 1 ? `Modele de completat (${requestAttachments.length})` : 'Modelul de completat'}
                   </h3>
                   <div className="space-y-2">
@@ -1128,15 +1137,19 @@ export default function DocumentModal({
                             {attachmentActionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
                             {isOutgoing ? 'Reîncarcă documentul' : 'Reîncarcă model'}
                           </button>
-                          <button data-tooltip={isOutgoing ? 'Scoate documentul din cerere' : 'Scoate modelul din cerere'}
-                            type="button"
-                            onClick={handleRemoveModel}
-                            disabled={attachmentActionLoading}
-                            className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--sg-warn)] text-[var(--sg-warn)] text-xs font-bold hover:bg-[var(--sg-warn-soft)] disabled:opacity-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            {isOutgoing ? 'Elimină documentul' : 'Elimină modelul'}
-                          </button>
+                          {/* Un document trimis fără fișier n-are ce arăta: se
+                              înlocuiește sau se șterge din proiect. */}
+                          {!isOutgoing && (
+                            <button data-tooltip="Scoate modelul din cerere"
+                              type="button"
+                              onClick={handleRemoveModel}
+                              disabled={attachmentActionLoading}
+                              className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[var(--sg-warn)] text-[var(--sg-warn)] text-xs font-bold hover:bg-[var(--sg-warn-soft)] disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Elimină modelul
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
