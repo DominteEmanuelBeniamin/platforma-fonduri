@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { Resend } from 'resend'
 import { guardToResponse, requireProjectAccess } from '@/app/api/_utils/auth'
 import { computeDiff, logAction } from '@/app/api/_utils/audit'
 import { createSupabaseServiceClient } from '@/app/api/_utils/supabase'
+import { ATTACHMENT_BUCKET } from '@/app/api/_utils/attachment-storage'
 import { inactiveReferenceConflict } from '@/app/api/_utils/inactive-reference'
 import { userLifecycleConflict } from '@/app/api/_utils/user-lifecycle'
 import { escapeHtml, resendFromAddress, sanitizeHeaderText } from '@/app/api/_utils/email'
@@ -290,12 +292,30 @@ export async function PATCH(
     // un fișier despre care știm că lipsește din storage rămâne marcat și după
     // rescriere; altfel clientul l-ar vedea din nou ca bun de descărcat. Cele
     // făcute cu „Trimite documente” își țin fișierul doar pe rândul cererii.
-    const missingFile = (attachment: { storage_path: string } | undefined) => req.is_outgoing
-      ? [
-          ...(req.document_requirement_attachments ?? []),
-          { storage_path: req.attachment_path, missing_at: req.attachment_missing_at, missing_checked_at: req.attachment_missing_checked_at },
-        ].find(known => known.missing_at && known.storage_path === attachment?.storage_path.trim())
-      : undefined
+    const knownFiles = req.document_requirement_attachments ?? []
+    const missingFiles = new Map<string, { missing_at: string | null; missing_checked_at: string | null }>()
+    if (req.is_outgoing && attachments !== undefined) {
+      const kept = new Set(attachments.map((attachment: any) => attachment.storage_path.trim()))
+      for (const known of [
+        { storage_path: req.attachment_path, missing_at: req.attachment_missing_at, missing_checked_at: req.attachment_missing_checked_at },
+        ...knownFiles,
+      ]) {
+        if (!known.missing_at || !known.storage_path || !kept.has(known.storage_path)) continue
+        // Marcajul se poate pune și din cauza unei întreruperi de rețea: dacă
+        // fișierul e de fapt acolo, salvarea îl face din nou disponibil.
+        const { data: stored } = await admin.storage.from(ATTACHMENT_BUCKET).info(known.storage_path)
+        if (!stored) missingFiles.set(known.storage_path, { missing_at: known.missing_at, missing_checked_at: known.missing_checked_at })
+      }
+    }
+    const missingFile = (attachment: { storage_path: string } | undefined) => missingFiles.get(attachment?.storage_path.trim() ?? '')
+
+    // Un fișier rămas în listă își păstrează id-ul: clientul cu pagina deschisă
+    // descarcă după id, iar unul necunoscut ar primi primul fișier din listă.
+    const unclaimed = [...knownFiles]
+    const attachmentId = (storagePath: string) => {
+      const index = unclaimed.findIndex(known => known.storage_path === storagePath)
+      return index < 0 ? randomUUID() : unclaimed.splice(index, 1)[0].id
+    }
 
     // Construiește obiectul de update (doar câmpurile trimise)
     const updatePayload: Record<string, any> = {}
@@ -401,6 +421,7 @@ export async function PATCH(
         const { error: insertAttachmentsError } = await admin
           .from('document_requirement_attachments')
           .insert(attachments.map((attachment: any, index: number) => ({
+            id: attachmentId(attachment.storage_path.trim()),
             document_requirement_id: requestId,
             storage_path: attachment.storage_path.trim(),
             original_name: typeof attachment.original_name === 'string' ? attachment.original_name : null,
