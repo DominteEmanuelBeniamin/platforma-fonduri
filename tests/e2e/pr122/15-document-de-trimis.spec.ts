@@ -720,6 +720,70 @@ test.describe('Flux 15 E — pagina clientului și „Cereri generale”', () =>
     })
   }
 
+  /** Ține pe loc reîncărcarea listei de după salvare, până la `release`. */
+  async function holdReload(page: Page) {
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    await page.route(/\/api\/projects\/[^/]+\/document-requests$/, async route => {
+      if (route.request().method() === 'GET') await held
+      await route.fallback()
+    })
+    return async () => {
+      const loaded = page.waitForResponse(response => /\/document-requests$/.test(new URL(response.url()).pathname) && response.request().method() === 'GET')
+      release()
+      await (await loaded).finished()
+      // Saltul la grup vine imediat după răspuns; lăsăm pagina să-l facă, dacă l-ar face.
+      await page.waitForTimeout(700)
+    }
+  }
+
+  test('E5: formularul redeschis din „Cereri generale” nu dispare când se reîncarcă lista', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'general-doua', { general: [{ name: 'Act constitutiv', deadline: FAR }] }))
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project, null)
+    const general = table.group('Cereri generale')
+    await table.sidebar.getByText('Cereri generale', { exact: true }).click()
+    await expect(table.group(PHASE)).toHaveCount(0)
+    const names = ['Primul ghid ' + tag(), 'Al doilea ghid ' + tag()]
+    const form = await RequestForm.openIn(page, general)
+    await fillSent(form, names[0], [testFile('Unu.pdf')])
+    const reload = await holdReload(page)
+    await form.submit.click()
+    await form.expectClosed()
+    await RequestForm.openIn(page, general)
+    await fillSent(form, names[1], [testFile('Doi.pdf')])
+    await reload()
+    await expect(form.name).toHaveValue(names[1])
+    await expect(form.root.getByText('Doi.pdf', { exact: true })).toBeVisible()
+    await form.submit.click()
+    await form.expectClosed()
+    // Abia acum pagina trece pe grupul unde stau amândouă.
+    for (const name of names) await expect(table.group(SENT_GROUP).locator(`#request-${onlyDocument(project.id, name).id}`)).toBeVisible()
+    await expect(general).toHaveCount(0)
+  })
+
+  test('E6: cine a trecut între timp pe altă fază rămâne acolo', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'general-plecat', { general: [{ name: 'Act constitutiv', deadline: FAR }] }))
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project, null)
+    await table.sidebar.getByText('Cereri generale', { exact: true }).click()
+    await expect(table.group(PHASE)).toHaveCount(0)
+    const form = await RequestForm.openIn(page, table.group('Cereri generale'))
+    const name = 'Ghid ' + tag()
+    await fillSent(form, name, [testFile('Ghid.pdf')])
+    const reload = await holdReload(page)
+    await form.submit.click()
+    await form.expectClosed()
+    await table.sidebar.getByText(PHASE, { exact: true }).first().click()
+    await expect(table.group(PHASE)).toBeVisible()
+    await reload()
+    await expect(table.group(PHASE)).toBeVisible()
+    await expect(table.group(SENT_GROUP)).toHaveCount(0)
+    expect(onlyDocument(project.id, name).activity_id).toBeNull()
+  })
+
   test('E4: „Trimite documente” avertizează și când fișierul e deja într-o activitate', async ({ team, as, seeds }) => {
     const { project } = await seedWithClientDocument(team, 'nume-dublu', { name: 'Model de contract', files: [testFile('Contract.pdf')] })
     seeds.projects.add(project.id)
@@ -894,6 +958,48 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     await form.submit.click()
     await form.expectClosed()
     expect(onlyDocument(project.id, 'Model cu două fișiere').files.map(file => file.name)).toEqual(['Nou.pdf'])
+  })
+
+  test('F8: în fișă, un fișier lipsă nu le ascunde pe celelalte, iar reîncărcarea îl înlocuiește doar pe el', async ({ team, as, seeds }) => {
+    const files = [testFile('Bun.pdf'), testFile('Pierdut.pdf'), testFile('Al treilea.pdf')]
+    const { project, sent } = await seedWithClientDocument(team, 'fisa-multe', { name: 'Model cu trei fișiere', files })
+    seeds.projects.add(project.id)
+    const before = onlyDocument(project.id, 'Model cu trei fișiere')
+    await service.storage.from('project-files').remove([before.files[1].path])
+    const link = `/projects/${project.id}?phase=${project.phases.get(PHASE)}&activity=${project.activities.get(ACTIVITY)}&document=${sent.id}`
+    const row = (page: Page, name: string) => page.getByText(name, { exact: true }).locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]')
+
+    // Descărcarea nereușită îl marchează doar pe el; clientul le ia pe celelalte.
+    const clientPage = await as(team.client)
+    await clientPage.goto(link)
+    await expect(clientPage.getByRole('heading', { name: 'Fișiere atașate (3)', exact: true })).toBeVisible()
+    await row(clientPage, 'Pierdut.pdf').getByRole('button', { name: 'Descarcă', exact: true }).click()
+    await expect(row(clientPage, 'Pierdut.pdf')).toContainText('Indisponibil')
+    await expect(row(clientPage, 'Pierdut.pdf').getByRole('button')).toHaveCount(0)
+    await expect(clientPage.getByText('Momentan nu se poate descărca: „Pierdut.pdf”.')).toBeVisible()
+    await expect(clientPage.getByRole('button', { name: /^Reîncarcă/ })).toHaveCount(0)
+    for (const index of [0, 2]) {
+      expect(await clickDownload(clientPage, row(clientPage, files[index].name).getByRole('button', { name: 'Descarcă', exact: true }))).toBe(sha(files[index].buffer))
+    }
+
+    const page = await as(team.senior)
+    await page.goto(link)
+    await expect(page.getByText('„Pierdut.pdf” nu mai există în storage. Reîncarcă-l; celelalte fișiere rămân neschimbate.')).toBeVisible()
+    const again = testFile('Regăsit.pdf')
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Reîncarcă fișierul' }).click()])
+    await chooser.setFiles([again])
+    await expect(toast(page, 'Documentul a fost actualizat.')).toBeVisible()
+    await expect(row(page, 'Regăsit.pdf').getByRole('button', { name: 'Descarcă', exact: true })).toBeVisible()
+    await expect(page.getByText('Un fișier e indisponibil', { exact: true })).toHaveCount(0)
+
+    const after = onlyDocument(project.id, 'Model cu trei fișiere')
+    expect(after.files.map(file => file.name)).toEqual(['Bun.pdf', 'Regăsit.pdf', 'Al treilea.pdf'])
+    for (const index of [0, 2]) {
+      const { path, mime, size } = before.files[index]
+      expect(after.files[index]).toMatchObject({ path, mime, size })
+    }
+    expect(after.attachment_path).toBe(before.attachment_path)
+    expect((await downloadSha(team.client, sent.id, after.files[1].id)).sha).toBe(sha(again.buffer))
   })
 
   test('F6: șters cu cuvântul „sterge”, dispare la echipă și la client, dar rămâne în audit', async ({ team, as, seeds }) => {

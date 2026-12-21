@@ -317,6 +317,13 @@ export default function DocumentRequests({
   const [requestToDelete, setRequestToDelete] = useState<DocumentRequest | null>(null)
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [missingAttachments, setMissingAttachments] = useState<Set<string>>(() => new Set())
+  // Pagina poate schimba grupul ca să arate documentul abia adăugat, iar asta ar
+  // închide formularul. O face doar cât formularul e închis și lista e pe ecran.
+  const sentCreatedRef = useRef<((id: string) => void) | null>(null)
+  useEffect(() => {
+    sentCreatedRef.current = showForm ? null : onSentCreated ?? null
+    return () => { sentCreatedRef.current = null }
+  }, [showForm, onSentCreated])
 
   const canUploadFolder =
     typeof window !== 'undefined' &&
@@ -887,7 +894,7 @@ export default function DocumentRequests({
     // Lista se reîncarcă după ce formularul e liber: cineva care îl redeschide
     // imediat, pentru încă un document, nu așteaptă reîncărcarea.
     await fetchRequests()
-    if (outgoing && createdId && !activityId) onSentCreated?.(createdId)
+    if (outgoing && createdId && !activityId) sentCreatedRef.current?.(createdId)
   }
 
   // Trimite documente către client: fiecare fișier devine o intrare is_outgoing.
