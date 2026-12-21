@@ -135,7 +135,9 @@ export default function RequestFormDialog({
           className="fixed left-1/2 top-[5dvh] z-[999999] max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 overflow-y-auto rounded-[var(--radius-plate-lg)] border border-rule bg-plate focus:outline-none max-[384px]:pointer-coarse:w-[calc(100%-4px)]"
           style={{ boxShadow: 'var(--sg-lift)' }}
         >
-          <div className="p-5 sm:p-6 max-[384px]:pointer-coarse:px-0">
+          {/* Pe un telefon îngust, calendarul (7 × 44 px) are nevoie de toată
+              lățimea; doar el iese din marginea formularului, nu și textul. */}
+          <div className="p-5 sm:p-6 max-[384px]:pointer-coarse:px-3">
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
                 <Dialog.Title className="text-sm font-semibold text-ink">{copy.title}</Dialog.Title>
@@ -187,13 +189,14 @@ export default function RequestFormDialog({
               />
             </div>
             {!outgoing && (
-              <div>
-                <label htmlFor="request-deadline" className="mb-1.5 block text-sm font-semibold text-ink">Termen limită</label>
+              <div className="max-[384px]:pointer-coarse:-mx-3">
+                <label htmlFor="request-deadline" className="mb-1.5 block text-sm font-semibold text-ink max-[384px]:pointer-coarse:mx-3">Termen limită</label>
                 <DateField
                   id="request-deadline"
                   value={deadline}
                   onChange={onDeadlineChange}
                   placeholder="Fără termen"
+                  className="max-[384px]:pointer-coarse:mx-3 max-[384px]:pointer-coarse:w-[calc(100%-1.5rem)]"
                 />
               </div>
             )}
