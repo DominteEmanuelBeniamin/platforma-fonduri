@@ -811,7 +811,7 @@ test.describe('Flux 15 E — pagina clientului și „Cereri generale”', () =>
     const reload = await holdReload(page)
     await form.submit.click()
     await form.expectClosed()
-    await general.getByRole('button', { name: 'Act constitutiv', exact: true }).click()
+    await table.request(project.requests.get('Act constitutiv')!).getByText('Act constitutiv', { exact: true }).first().click()
     const title = page.getByRole('heading', { name: 'Act constitutiv', exact: true, level: 2 })
     await expect(title).toBeVisible()
     await reload()

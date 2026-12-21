@@ -680,7 +680,6 @@ export default function DocumentRequests({
 
     if (accepted.length > 0) {
       setTemplateFiles(current => [...current, ...accepted])
-      setTemplateAttachmentsTouched(true)
     }
     setTemplateFileError(errors.join('\n'))
   }
@@ -757,9 +756,13 @@ export default function DocumentRequests({
     return data.url as string
   }
 
-  const downloadAttachmentModel = async (requestId: string, attachmentId?: string) => {
+  const downloadAttachmentModel = async (requestId: string, attachmentId?: string, wasMissing = false) => {
     const url = await fetchAttachmentSignedUrl(requestId, undefined, attachmentId)
-    if (url) forceDownload(url)
+    if (!url) return
+    // Fișierul s-a găsit, deci serverul i-a șters marcajul. Lista se reîncarcă
+    // înainte: pornirea descărcării oprește în Safari cererile începute.
+    if (wasMissing) await fetchRequests()
+    forceDownload(url)
   }
 
   const handleDeleteRequest = async () => {
@@ -1717,10 +1720,7 @@ export default function DocumentRequests({
                             nu blochează: o descărcare reușită îl șterge de pe server. */}
                         <button data-tooltip={isMissing ? 'Fișierul nu era disponibil. Încearcă din nou' : 'Descarcă fișierul'}
                           type="button"
-                          onClick={async () => {
-                            await downloadAttachmentModel(selectedOutgoingDoc.id, attachment.id)
-                            if (isMissing) await fetchRequests()
-                          }}
+                          onClick={() => downloadAttachmentModel(selectedOutgoingDoc.id, attachment.id, isMissing)}
                           className="flex min-w-0 flex-1 items-center gap-3 pointer-coarse:min-h-11"
                         >
                           {isMissing ? <AlertCircle className="w-5 h-5 flex-shrink-0" /> : <Download className="w-5 h-5 flex-shrink-0" />}

@@ -512,10 +512,11 @@ export default function DocumentModal({
         throw new Error('Nu am putut descărca modelul.')
       }
       
+      // Fișierul s-a găsit, deci serverul i-a șters marcajul „lipsă”. Lista se
+      // reîncarcă înainte: pornirea descărcării oprește în Safari cererile începute.
+      if (missingFiles.length > 0) await onUpdate()
       forceDownload(data.url)
       showToast('Descărcare începută', 'success')
-      // O descărcare reușită șterge pe server marcajul „lipsă” pus din greșeală.
-      if (missingFiles.length > 0) onUpdate()
     } catch {
       showToast('Nu am putut descărca modelul. Reîncearcă.', 'error')
     } finally {
