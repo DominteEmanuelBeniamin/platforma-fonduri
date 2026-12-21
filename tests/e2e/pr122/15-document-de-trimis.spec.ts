@@ -74,6 +74,23 @@ async function clickDownload(page: Page, button: Locator) {
   return sha(Buffer.concat(chunks))
 }
 
+/** Ține pe loc reîncărcarea listei de după salvare, până la `release`. */
+async function holdReload(page: Page) {
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/api\/projects\/[^/]+\/document-requests$/, async route => {
+    if (route.request().method() === 'GET') await held
+    await route.fallback()
+  })
+  return async () => {
+    const loaded = page.waitForResponse(response => /\/document-requests$/.test(new URL(response.url()).pathname) && response.request().method() === 'GET')
+    release()
+    await (await loaded).finished()
+    // Saltul la grup vine imediat după răspuns; lăsăm pagina să-l facă, dacă l-ar face.
+    await page.waitForTimeout(700)
+  }
+}
+
 /** Lista „de făcut” și documentele recente ale clientului, dacă are ceva în ele. */
 async function openClientDrawer(page: Page) {
   // Butonul apare abia după ce sosesc cererile și documentele clientului.
@@ -754,23 +771,6 @@ test.describe('Flux 15 E — pagina clientului și „Cereri generale”', () =>
     })
   }
 
-  /** Ține pe loc reîncărcarea listei de după salvare, până la `release`. */
-  async function holdReload(page: Page) {
-    let release = () => {}
-    const held = new Promise<void>(resolve => { release = resolve })
-    await page.route(/\/api\/projects\/[^/]+\/document-requests$/, async route => {
-      if (route.request().method() === 'GET') await held
-      await route.fallback()
-    })
-    return async () => {
-      const loaded = page.waitForResponse(response => /\/document-requests$/.test(new URL(response.url()).pathname) && response.request().method() === 'GET')
-      release()
-      await (await loaded).finished()
-      // Saltul la grup vine imediat după răspuns; lăsăm pagina să-l facă, dacă l-ar face.
-      await page.waitForTimeout(700)
-    }
-  }
-
   test('E5: formularul redeschis din „Cereri generale” nu dispare când se reîncarcă lista', async ({ team, as, seeds }) => {
     const project = await seedProject(projectSeed(team, 'general-doua', { general: [{ name: 'Act constitutiv', deadline: FAR }] }))
     seeds.projects.add(project.id)
@@ -795,6 +795,29 @@ test.describe('Flux 15 E — pagina clientului și „Cereri generale”', () =>
     // Abia acum pagina trece pe grupul unde stau amândouă.
     for (const name of names) await expect(table.group(SENT_GROUP).locator(`#request-${onlyDocument(project.id, name).id}`)).toBeVisible()
     await expect(general).toHaveCount(0)
+  })
+
+  test('E7: o cerere deschisă între timp nu se închide când apare documentul adăugat', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'general-fereastra', { general: [{ name: 'Act constitutiv', deadline: FAR }] }))
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project, null)
+    const general = table.group('Cereri generale')
+    await table.sidebar.getByText('Cereri generale', { exact: true }).click()
+    await expect(table.group(PHASE)).toHaveCount(0)
+    const form = await RequestForm.openIn(page, general)
+    const name = 'Ghid ' + tag()
+    await fillSent(form, name, [testFile('Ghid.pdf')])
+    const reload = await holdReload(page)
+    await form.submit.click()
+    await form.expectClosed()
+    await general.getByRole('button', { name: 'Act constitutiv', exact: true }).click()
+    const title = page.getByRole('heading', { name: 'Act constitutiv', exact: true, level: 2 })
+    await expect(title).toBeVisible()
+    await reload()
+    await expect(title).toBeVisible()
+    await expect(table.group(SENT_GROUP)).toHaveCount(0)
+    expect(onlyDocument(project.id, name).activity_id).toBeNull()
   })
 
   test('E6: cine a trecut între timp pe altă fază rămâne acolo', async ({ team, as, seeds }) => {
@@ -1009,7 +1032,8 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     await expect(clientPage.getByRole('heading', { name: 'Fișiere atașate (3)', exact: true })).toBeVisible()
     await row(clientPage, 'Pierdut.pdf').getByRole('button', { name: 'Descarcă', exact: true }).click()
     await expect(row(clientPage, 'Pierdut.pdf')).toContainText('Indisponibil')
-    await expect(row(clientPage, 'Pierdut.pdf').getByRole('button')).toHaveCount(0)
+    await expect(row(clientPage, 'Pierdut.pdf').getByRole('button')).toHaveCount(1)
+    await expect(row(clientPage, 'Pierdut.pdf').getByRole('button', { name: 'Încearcă din nou', exact: true })).toBeVisible()
     await expect(clientPage.getByText('Momentan nu se poate descărca: „Pierdut.pdf”.')).toBeVisible()
     await expect(clientPage.getByRole('button', { name: /^Reîncarcă/ })).toHaveCount(0)
     for (const index of [0, 2]) {
@@ -1113,32 +1137,42 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     expect(onlyDocument(project.id, 'Model schimbat').files.map(file => file.id)).toEqual([before[1].id])
   })
 
-  test('F12: un fișier marcat din greșeală ca lipsă revine la salvarea listei, fără reîncărcarea paginii', async ({ team, as, seeds }) => {
+  test('F12: marcajul „lipsă” pus din greșeală dispare la reîncercare, în fereastră și în fișă, sau la salvarea listei', async ({ team, as, seeds }) => {
     const files = [testFile('Contract.pdf'), testFile('Anexă.pdf')]
     const { project, sent } = await seedWithClientDocument(team, 'marcat-gresit', { name: 'Model marcat greșit', files })
     seeds.projects.add(project.id)
-    const [stored] = onlyDocument(project.id, 'Model marcat greșit').files
-    const page = await as(team.senior)
+    const [stored, other] = onlyDocument(project.id, 'Model marcat greșit').files
+    const marked = () => sql(`select d.attachment_missing_at is not null or bool_or(a.missing_at is not null) from document_requirements d join document_requirement_attachments a on a.document_requirement_id=d.id where d.id=${q(sent.id)} group by d.id`)
+    const mark = () => {
+      sql(`update document_requirements set attachment_missing_at=now() where id=${q(sent.id)}`)
+      sql(`update document_requirement_attachments set missing_at=now() where id=${q(stored.id)}`)
+    }
+
+    // Storage-ul nu răspunde o clipă, apoi fișierul e la locul lui.
+    const page = await as(team.client)
     const table = await openProject(page, project)
     const window = sentWindow(page, 'Model marcat greșit')
     const contract = window.getByRole('button', { name: /^Contract\.pdf/ })
     await table.request(sent.id).getByRole('button', { name: 'Model marcat greșit', exact: true }).click()
-    // Storage-ul nu răspunde o clipă, apoi fișierul e la locul lui.
     const bucket = service.storage.from('project-files')
     await bucket.remove([stored.path])
     await contract.click()
     await expect(contract).toContainText('Indisponibil')
     expect((await bucket.upload(stored.path, files[0].buffer, { contentType: files[0].mimeType })).error).toBeNull()
-    await window.getByRole('button', { name: 'Închide' }).click()
-
-    await table.request(sent.id).hover()
-    const form = await openEdit(page, 'Model marcat greșit')
-    await form.files.setInputFiles([testFile('Nou.pdf')])
-    await form.submit.click()
-    await form.expectClosed()
-    await table.request(sent.id).getByRole('button', { name: 'Model marcat greșit', exact: true }).click()
     expect(await clickDownload(page, contract)).toBe(sha(files[0].buffer))
-    expect(onlyDocument(project.id, 'Model marcat greșit').files.map(file => file.name).sort()).toEqual(['Anexă.pdf', 'Contract.pdf', 'Nou.pdf'])
+    await expect(contract).not.toContainText('Indisponibil')
+    expect(marked()).toBe('f')
+
+    mark()
+    await page.goto(`/projects/${project.id}?phase=${project.phases.get(PHASE)}&activity=${project.activities.get(ACTIVITY)}&document=${sent.id}`)
+    await expect(page.getByText('Un fișier e indisponibil', { exact: true })).toBeVisible()
+    expect(await clickDownload(page, page.getByRole('button', { name: 'Încearcă din nou', exact: true }))).toBe(sha(files[0].buffer))
+    await expect(page.getByText('Un fișier e indisponibil', { exact: true })).toHaveCount(0)
+    expect(marked()).toBe('f')
+
+    mark()
+    await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, { attachments: [stored, other].map(file => ({ storage_path: file.path, original_name: file.name })) })
+    expect(marked()).toBe('f')
   })
 
   test('F13: un document rămas fără fișier disponibil se poate redenumi', async ({ team, as, seeds }) => {
@@ -1158,12 +1192,42 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     const doc = onlyDocument(project.id, 'Model redenumit')
     expect(doc.files.map(file => file.id)).toEqual([lost.id])
     expect(sql(`select missing_at is not null from document_requirement_attachments where id=${q(lost.id)}`)).toBe('t')
-    // Fișierul pierdut, scos din listă, trebuie înlocuit înainte de salvare.
+    // Un fișier ales din greșeală și scos înapoi nu schimbă nimic.
     await table.request(sent.id).hover()
     await openEdit(page, 'Model redenumit')
+    await form.files.setInputFiles([testFile('Greșit.pdf')])
+    await form.removeFile('Greșit.pdf').click()
+    await expect(form.submit).toBeEnabled()
+    // Fișierul pierdut, scos din listă, trebuie înlocuit înainte de salvare.
     await form.removeFile('Model pierdut.pdf').click()
     await expect(form.needsFile).toBeVisible()
     await expect(form.submit).toBeDisabled()
+  })
+
+  test('F14: formularul de modificare se închide cu lista deja reîncărcată, deci a doua modificare pornește de la fișierele de acum', async ({ team, as, seeds }) => {
+    const { project, sent } = await seedWithClientDocument(team, 'modificari-la-rand', { name: 'Model modificat de două ori', files: [testFile('Unu.pdf')] })
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project)
+    await table.request(sent.id).hover()
+    const form = await openEdit(page, 'Model modificat de două ori')
+    await form.files.setInputFiles([testFile('Doi.pdf')])
+    const reload = await holdReload(page)
+    const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().includes(sent.id))
+    await form.submit.click()
+    expect((await saved).status()).toBe(200)
+    await page.waitForTimeout(500)
+    await expect(form.root).toBeVisible()
+    await expect(form.submit).toBeDisabled()
+    await reload()
+    await form.expectClosed()
+    await table.request(sent.id).hover()
+    await openEdit(page, 'Model modificat de două ori')
+    await expect(form.removeFile('Doi.pdf')).toBeVisible()
+    await form.files.setInputFiles([testFile('Trei.pdf')])
+    await form.submit.click()
+    await form.expectClosed()
+    expect(onlyDocument(project.id, 'Model modificat de două ori').files.map(file => file.name)).toEqual(['Unu.pdf', 'Doi.pdf', 'Trei.pdf'])
   })
 
   test('F6: șters cu cuvântul „sterge”, dispare la echipă și la client, dar rămâne în audit', async ({ team, as, seeds }) => {

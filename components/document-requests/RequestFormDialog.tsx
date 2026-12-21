@@ -118,10 +118,7 @@ export default function RequestFormDialog({
       : editing ? 'Adaugă modele (opțional)' : 'Atașează modele (opțional)'
 
   // Butonul scos odată cu rândul lui ar lăsa focusul în gol.
-  const afterRemove = () => {
-    onTemplateAttachmentsTouched(true)
-    fileButtonRef.current?.focus()
-  }
+  const focusFileButton = () => fileButtonRef.current?.focus()
 
   return (
     <Dialog.Root open={open} onOpenChange={open => { if (!open) onClose() }}>
@@ -297,7 +294,8 @@ export default function RequestFormDialog({
                       aria-label={`Elimină ${label}`}
                       onClick={() => {
                         onTemplateAttachmentsChange(current => current.filter(item => item.id !== attachment.id))
-                        afterRemove()
+                        onTemplateAttachmentsTouched(true)
+                        focusFileButton()
                       }}
                       className={removeButtonClass}
                     >
@@ -316,7 +314,7 @@ export default function RequestFormDialog({
                     aria-label={`Elimină ${file.name}`}
                     onClick={() => {
                       onTemplateFilesChange(current => current.filter((_, fileIndex) => fileIndex !== index))
-                      afterRemove()
+                      focusFileButton()
                     }}
                     className={removeButtonClass}
                   >

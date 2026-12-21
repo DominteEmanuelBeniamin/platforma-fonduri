@@ -318,12 +318,14 @@ export default function DocumentRequests({
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [missingAttachments, setMissingAttachments] = useState<Set<string>>(() => new Set())
   // Pagina poate schimba grupul ca să arate documentul abia adăugat, iar asta ar
-  // închide formularul. O face doar cât formularul e închis și lista e pe ecran.
+  // închide orice fereastră a listei, cu tot ce s-a scris în ea. O face doar cât
+  // lista e pe ecran și nu e nimic deschis peste ea.
   const sentCreatedRef = useRef<((id: string) => void) | null>(null)
+  const somethingOpen = showForm || !!selectedRequest || !!selectedOutgoingId || !!uploadTarget || !!requestToDelete || showSendDoc
   useEffect(() => {
-    sentCreatedRef.current = showForm ? null : onSentCreated ?? null
+    sentCreatedRef.current = somethingOpen ? null : onSentCreated ?? null
     return () => { sentCreatedRef.current = null }
-  }, [showForm, onSentCreated])
+  }, [somethingOpen, onSentCreated])
 
   const canUploadFolder =
     typeof window !== 'undefined' &&
@@ -881,6 +883,9 @@ export default function DocumentRequests({
       if (!res.ok) throw new Error(data?.error || (editingRequest ? 'Update request failed' : 'Create request failed'))
 
       if (!editingRequest && typeof data?.id === 'string') createdId = data.id
+      // La modificare, formularul se închide cu lista deja reîncărcată: redeschis
+      // pe datele vechi, a doua salvare ar scoate ce a adus prima.
+      if (editingRequest) await fetchRequests()
       closeRequestForm()
       if (outgoing && !editingRequest) {
         showToast('Documentul a fost adăugat în pregătire. Publică-l ca să-l vadă clientul.', 'success')
@@ -893,7 +898,8 @@ export default function DocumentRequests({
       setSubmitting(false)
     }
 
-    // Lista se reîncarcă după ce formularul e liber: cineva care îl redeschide
+    if (editingRequest) return
+    // La adăugare, lista se reîncarcă după ce formularul e liber: cineva care îl redeschide
     // imediat, pentru încă un document, nu așteaptă reîncărcarea.
     await fetchRequests()
     if (outgoing && createdId && !activityId) sentCreatedRef.current?.(createdId)
@@ -1707,15 +1713,19 @@ export default function DocumentRequests({
                             : 'border-rule bg-plate text-ink hover:bg-paper-sunk'
                         }`}
                       >
-                        <button data-tooltip={isMissing ? 'Fișierul nu mai e disponibil' : 'Descarcă fișierul'}
+                        {/* Marcajul se poate pune și după o întrerupere de rețea, deci
+                            nu blochează: o descărcare reușită îl șterge de pe server. */}
+                        <button data-tooltip={isMissing ? 'Fișierul nu era disponibil. Încearcă din nou' : 'Descarcă fișierul'}
                           type="button"
-                          onClick={() => downloadAttachmentModel(selectedOutgoingDoc.id, attachment.id)}
-                          disabled={isMissing}
-                          className="flex min-w-0 flex-1 items-center gap-3 disabled:cursor-not-allowed pointer-coarse:min-h-11"
+                          onClick={async () => {
+                            await downloadAttachmentModel(selectedOutgoingDoc.id, attachment.id)
+                            if (isMissing) await fetchRequests()
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-3 pointer-coarse:min-h-11"
                         >
                           {isMissing ? <AlertCircle className="w-5 h-5 flex-shrink-0" /> : <Download className="w-5 h-5 flex-shrink-0" />}
                           <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">{label}</span>
-                          <span className={`text-xs font-semibold ${isMissing ? '' : 'text-[var(--sg-accent)]'}`}>{isMissing ? 'Indisponibil' : 'Descarcă'}</span>
+                          <span className={`text-xs font-semibold ${isMissing ? '' : 'text-[var(--sg-accent)]'}`}>{isMissing ? 'Indisponibil · Reîncearcă' : 'Descarcă'}</span>
                         </button>
                         {!isMissing && isPreviewableFile({ fileName: label }) && (
                           <button

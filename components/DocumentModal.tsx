@@ -235,7 +235,7 @@ export default function DocumentModal({
     || (attachmentMissing && attachment.storage_path === localAttachmentPath),
   )
   const missingFiles = requestAttachments.filter(isFileMissing)
-  const someFileAvailable = isOutgoing ? missingFiles.length < requestAttachments.length : requestAttachments.length > 0 && !attachmentMissing
+  const showFileList = requestAttachments.length > 0 && (isOutgoing || !attachmentMissing)
   const showMissingNotice = attachmentMissing || missingFiles.length > 0
   const attachmentLabel = (attachment: { storage_path: string; original_name: string | null }, index = 0) =>
     attachment.original_name?.trim() || attachment.storage_path.split('/').filter(Boolean).pop() || `Model ${index + 1}`
@@ -514,6 +514,8 @@ export default function DocumentModal({
       
       forceDownload(data.url)
       showToast('Descărcare începută', 'success')
+      // O descărcare reușită șterge pe server marcajul „lipsă” pus din greșeală.
+      if (missingFiles.length > 0) onUpdate()
     } catch {
       showToast('Nu am putut descărca modelul. Reîncearcă.', 'error')
     } finally {
@@ -1060,7 +1062,7 @@ export default function DocumentModal({
           <div>
             <div className="space-y-3">
               {/* Modelele de completat - dacă există */}
-              {someFileAvailable && (
+              {showFileList && (
                 <div>
                   <h3 className="text-sm font-semibold text-ink mb-2">
                     {isOutgoing
@@ -1095,8 +1097,8 @@ export default function DocumentModal({
                             </div>
                           </div>
                           {/* Fără id nu se poate cere de la server anume fișierul ăsta. */}
-                          {!isMissing && (attachment.id || requestAttachments.length === 1) && <div className="flex items-center gap-0.5 flex-shrink-0">
-                            {isPreviewableFile({ fileName }) && (
+                          {(attachment.id || requestAttachments.length === 1) && <div className="flex items-center gap-0.5 flex-shrink-0">
+                            {!isMissing && isPreviewableFile({ fileName }) && (
                               <button
                                 onClick={() => openAttachmentModel(attachment.id || undefined, fileName)}
                                 title="Deschide"
@@ -1109,13 +1111,13 @@ export default function DocumentModal({
                             <button
                               onClick={() => downloadAttachmentModel(attachment.id || undefined)}
                               disabled={isDownloading}
-                              title="Descarcă"
-                              aria-label="Descarcă"
+                              title={isMissing ? 'Încearcă din nou' : 'Descarcă'}
+                              aria-label={isMissing ? 'Încearcă din nou' : 'Descarcă'}
                               className="p-2 rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors disabled:opacity-50"
                             >
-                              {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                              {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : isMissing ? <RotateCcw className="w-4 h-4" /> : <Download className="w-4 h-4" />}
                             </button>
-                            <ShareFileButton target={{ kind: 'attachment', requestId: request.id, attachmentId: attachment.id || null }} fileName={fileName} documentName={request.name} apiFetch={apiFetch} />
+                            {!isMissing && <ShareFileButton target={{ kind: 'attachment', requestId: request.id, attachmentId: attachment.id || null }} fileName={fileName} documentName={request.name} apiFetch={apiFetch} />}
                           </div>}
                         </div>
                       )
