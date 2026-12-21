@@ -173,7 +173,7 @@ export default function PublishStatusControl({
         onClick={e => e.stopPropagation()}
         title={`Nu poate fi publicat: lipsește ${missing.join(' și ')}`}
         data-client-visibility="draft"
-        className="inline-flex cursor-not-allowed flex-col items-start gap-0.5 text-[11px] leading-tight text-ink-faint"
+        className="inline-flex cursor-not-allowed flex-col items-center gap-0.5 text-center text-[11px] leading-tight text-ink-faint"
       >
         <DraftSignal textClass="text-[11px]" />
         <span>Lipsă: {missing.join(', ')}</span>
