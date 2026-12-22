@@ -214,26 +214,50 @@ test.describe('Tabelul proiectului: feedback-ul din 22 octombrie', () => {
 test.describe('Tabelul proiectului: documentele trimise, separat de cererile generale (S-20)', () => {
   test.skip(!projectId, 'E2E_PROJECT_ID lipsește')
 
+  // Câte elemente din `loc` (inclusiv el) au fundalul verde de „gata”.
+  const fundaluriVerzi = (loc: import('@playwright/test').Locator) => loc.evaluate(root => {
+    const probe = document.createElement('div')
+    probe.style.background = 'var(--sg-ok-soft)'
+    document.body.append(probe)
+    const ok = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    return [root, ...root.querySelectorAll('*')].filter(el => getComputedStyle(el).backgroundColor === ok).length
+  })
+
   for (const [rol, titlu] of [['admin', 'Documente trimise clientului'], ['client', 'Documente de la consultant']] as const) {
     test(`ca ${rol}: „${titlu}” e grup separat, fără fundal verde`, async ({ page }) => {
       await autentifica(page, rol)
+      // Ce primește pagina: clientul primește doar documentele pe care le vede.
+      const incarcate = page.waitForResponse(r => r.request().method() === 'GET'
+        && new URL(r.url()).pathname === `/api/projects/${projectId}/document-requests`)
       await deschideProiectul(page)
+      const { requests } = await (await incarcate).json() as {
+        requests: { id: string; is_outgoing?: boolean; activity?: { id: string; name: string } | null }[]
+      }
+      const trimise = requests.filter(r => r.is_outgoing)
       const sent = page.locator('main section#phase-__trimise__')
       const general = page.locator('main section[id^="phase-"]').filter({ has: page.getByRole('heading', { name: 'Cereri generale' }) })
-      await expect(sent.getByRole('heading', { name: titlu })).toBeVisible()
       // Titlul echipei nu ajunge la client (Z-05).
       if (rol === 'client') await expect(page.getByText('Documente trimise clientului')).toHaveCount(0)
       // Cererile generale nu mai conțin documentele trimise.
       await expect(general.locator('[id^="request-"]').filter({ has: page.getByText('Trimis la') })).toHaveCount(0)
-      const fundaluri = await sent.locator('*').evaluateAll(els => {
-        const probe = document.createElement('div')
-        probe.style.background = 'var(--sg-ok-soft)'
-        document.body.append(probe)
-        const ok = getComputedStyle(probe).backgroundColor
-        probe.remove()
-        return els.filter(el => getComputedStyle(el).backgroundColor === ok).length
-      })
-      expect(fundaluri, 'verdele e semnal de stare, nu decor').toBe(0)
+      // Documentul trimis dintr-o activitate stă sub ea (#148); grupul de jos le ține
+      // doar pe cele fără activitate. Clientul nu-l vede gol: n-are ce face în el.
+      if (rol === 'client' && !trimise.some(r => !r.activity?.id)) {
+        await expect(sent).toHaveCount(0)
+        const subActivitate = trimise.filter(r => r.activity?.id)
+        expect(subActivitate.length, 'proiectul de test are documente trimise pe care clientul le vede').toBeGreaterThan(0)
+        for (const doc of subActivitate) {
+          const extinde = page.getByRole('button', { name: `Extinde activitatea ${doc.activity!.name}`, exact: true })
+          if (await extinde.count()) await extinde.click()
+          const rand = page.locator(`main #request-${doc.id}`)
+          await expect(rand.getByText('De la consultant', { exact: true })).toBeVisible()
+          expect(await fundaluriVerzi(rand), 'verdele e semnal de stare, nu decor').toBe(0)
+        }
+      } else {
+        await expect(sent.getByRole('heading', { name: titlu })).toBeVisible()
+        expect(await fundaluriVerzi(sent), 'verdele e semnal de stare, nu decor').toBe(0)
+      }
       if (rol === 'admin') await expect(sent.getByRole('button', { name: 'Trimite documente' })).toBeVisible()
       else await expect(page.getByRole('button', { name: 'Trimite documente' })).toHaveCount(0)
     })
