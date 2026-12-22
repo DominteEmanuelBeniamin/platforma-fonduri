@@ -7,7 +7,7 @@ import { REQUIREMENT_TYPES, REQUIREMENT_LABELS, type RequirementType } from '@/l
 import type { TemplateAttachment } from './types'
 import { formatFileSize } from '@/lib/client-upload'
 import { DateField } from '@/components/ui/DatePicker'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AutoGrowTextarea } from '@/components/template-editor/AutoGrowTextarea'
 
 /** „Elimină” din lista de fișiere: pe telefon, o țintă cât degetul. */
@@ -71,10 +71,23 @@ export default function RequestFormDialog({
   const [draftName, setDraftName] = useState(name)
   const [draftDescription, setDraftDescription] = useState(description)
   const [wasOpen, setWasOpen] = useState(open)
+  // Se deschide pe mijloc, ca restul dialogurilor. Bifa scoate câmpuri, iar un
+  // dialog centrat s-ar strânge spre mijloc și ar muta bifa de sub deget: la
+  // prima bifare rămâne deci prins unde e și se scurtează doar în jos.
+  const [pinnedTop, setPinnedTop] = useState<number | null>(null)
   if (open !== wasOpen) {
     setWasOpen(open)
+    setPinnedTop(null)
     if (open) { setDraftName(name); setDraftDescription(description) }
   }
+  // Rotit sau redimensionat, ecranul nu mai are mijlocul de la deschidere.
+  useEffect(() => {
+    if (pinnedTop === null) return
+    const unpin = () => setPinnedTop(null)
+    window.addEventListener('resize', unpin)
+    return () => window.removeEventListener('resize', unpin)
+  }, [pinnedTop])
+  const contentRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const fileButtonRef = useRef<HTMLButtonElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
@@ -124,9 +137,8 @@ export default function RequestFormDialog({
     <Dialog.Root open={open} onOpenChange={open => { if (!open) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[999999]" style={{ backgroundColor: 'rgb(22 24 28 / 0.45)' }} />
-        {/* Prins de sus, nu centrat: când bifa scoate câmpuri, dialogul se
-            scurtează în jos, iar bifa rămâne sub deget. */}
         <Dialog.Content
+          ref={contentRef}
           onOpenAutoFocus={() => {
             openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           }}
@@ -134,8 +146,10 @@ export default function RequestFormDialog({
             event.preventDefault()
             if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true })
           }}
-          className="fixed left-1/2 top-[5dvh] z-[999999] max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 overflow-y-auto rounded-[var(--radius-plate-lg)] border border-rule bg-plate focus:outline-none max-[384px]:pointer-coarse:w-[calc(100%-4px)]"
-          style={{ boxShadow: 'var(--sg-lift)' }}
+          className={`fixed left-1/2 z-[999999] max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 overflow-y-auto rounded-[var(--radius-plate-lg)] border border-rule bg-plate focus:outline-none max-[384px]:pointer-coarse:w-[calc(100%-4px)] ${pinnedTop === null ? 'top-1/2 -translate-y-1/2' : ''}`}
+          style={pinnedTop === null
+            ? { boxShadow: 'var(--sg-lift)' }
+            : { boxShadow: 'var(--sg-lift)', top: pinnedTop, maxHeight: `calc(95dvh - ${pinnedTop}px)` }}
         >
           {/* Pe un telefon îngust, calendarul (7 × 44 px) are nevoie de toată
               lățimea; doar el iese din marginea formularului, nu și textul. */}
@@ -167,7 +181,11 @@ export default function RequestFormDialog({
               <input
                 type="checkbox"
                 checked={outgoing}
-                onChange={e => onOutgoingChange(e.target.checked)}
+                onChange={e => {
+                  const box = contentRef.current?.getBoundingClientRect()
+                  if (box) setPinnedTop(box.top)
+                  onOutgoingChange(e.target.checked)
+                }}
                 className="mt-0.5 h-4 w-4 shrink-0 border-rule-strong text-[var(--sg-accent)]"
               />
               <span>
