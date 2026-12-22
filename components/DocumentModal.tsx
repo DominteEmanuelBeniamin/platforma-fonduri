@@ -804,7 +804,7 @@ export default function DocumentModal({
         <div className="px-5 sm:px-6 pt-4 pb-3 border-b border-rule flex-shrink-0">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1 flex items-center gap-2.5 flex-wrap">
-              <h2 className="min-w-0 break-words text-xl font-bold leading-tight text-ink">
+              <h2 className="min-w-0 text-xl font-bold leading-tight text-ink [overflow-wrap:anywhere]">
                 {request.name}
               </h2>
               <span data-tooltip={sentState?.hint} className="inline-flex"><Signal tone={statusSignal.tone}>{statusSignal.label}</Signal></span>
@@ -817,7 +817,7 @@ export default function DocumentModal({
             </div>
             <button
               onClick={onClose}
-              className="p-2 -m-1 text-ink-faint hover:text-ink hover:bg-paper-sunk rounded-lg transition-colors flex-shrink-0"
+              className="inline-flex h-11 w-11 -m-1 items-center justify-center text-ink-faint hover:text-ink hover:bg-paper-sunk rounded-lg transition-colors flex-shrink-0 pointer-fine:h-9 pointer-fine:w-9"
               aria-label="Închide"
             >
               <X className="w-5 h-5" />
@@ -1095,7 +1095,7 @@ export default function DocumentModal({
                               )}
                             </div>
                             <div className="flex-1 min-w-0">
-                              <p className="text-sm font-semibold text-ink truncate">{fileName}</p>
+                              <p className="text-sm font-semibold text-ink [overflow-wrap:anywhere]">{fileName}</p>
                               <p className={`text-xs ${isMissing ? 'font-semibold text-[var(--sg-warn)]' : 'text-ink-soft'}`}>
                                 {isMissing ? 'Indisponibil' : isOutgoing ? 'Doar pentru informare — nu necesită completare sau răspuns.' : 'Se descarcă, se completează și se trimite înapoi'}
                               </p>
@@ -1107,7 +1107,7 @@ export default function DocumentModal({
                                 onClick={() => openAttachmentModel(attachment.id || undefined, fileName)}
                                 title="Deschide"
                                 aria-label="Deschide"
-                                className="p-2 rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors"
+                                className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors pointer-fine:h-9 pointer-fine:w-9"
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
@@ -1117,7 +1117,7 @@ export default function DocumentModal({
                               disabled={isDownloading}
                               title={isMissing ? 'Încearcă din nou' : 'Descarcă'}
                               aria-label={isMissing ? 'Încearcă din nou' : 'Descarcă'}
-                              className="p-2 rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors disabled:opacity-50"
+                              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors pointer-fine:h-9 pointer-fine:w-9 disabled:opacity-50"
                             >
                               {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : isMissing ? <RotateCcw className="w-4 h-4" /> : <Download className="w-4 h-4" />}
                             </button>
@@ -1347,7 +1347,7 @@ export default function DocumentModal({
                                 <div className="w-9 h-9 rounded-lg bg-paper-sunk text-[var(--sg-ok)] flex items-center justify-center flex-shrink-0">
                                   <FileCheck className="w-4 h-4" />
                                 </div>
-                                <p className="flex-1 min-w-0 text-sm font-semibold text-ink truncate">
+                                <p className="flex-1 min-w-0 text-sm font-semibold text-ink [overflow-wrap:anywhere]">
                                   {fileName}
                                 </p>
                               </div>
@@ -1357,7 +1357,7 @@ export default function DocumentModal({
                                     onClick={() => openUploadedFileById(file.id, fileName)}
                                     title="Deschide"
                                     aria-label="Deschide"
-                                    className="p-2 rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors"
+                                    className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors pointer-fine:h-9 pointer-fine:w-9"
                                   >
                                     <Eye className="w-4 h-4" />
                                   </button>
@@ -1367,7 +1367,7 @@ export default function DocumentModal({
                                   disabled={downloadingId === file.id}
                                   title="Descarcă"
                                   aria-label="Descarcă"
-                                  className="p-2 rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors disabled:opacity-50"
+                                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-ink-faint hover:text-[var(--sg-accent)] hover:bg-paper-sunk transition-colors pointer-fine:h-9 pointer-fine:w-9 disabled:opacity-50"
                                 >
                                   {downloadingId === file.id ? (
                                     <Loader2 className="w-4 h-4 animate-spin" />

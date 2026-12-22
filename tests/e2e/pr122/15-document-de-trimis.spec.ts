@@ -5,7 +5,7 @@ import { test, expect, projectContextOptions, type Team } from './fixtures'
 import { AccountRegistry, emailsSince, env, q, seedProject, seedTemplate, service, sql, tag, type Account, type SeededProject } from './support'
 import {
   FAR, addSentDocument, api, auditOf, documentsNamed, downloadSha, must, onlyDocument, projectSeed, seedWithClientDocument,
-  sentWindow, sha, storedSha, sweepProjectStorage, testFile, type StoredDocument, type TestFile,
+  previousSentWindow, sentDownload, sentFile, sentWindow, sha, storedSha, sweepProjectStorage, testFile, type StoredDocument, type TestFile,
 } from './document-trimis'
 import { RequestForm } from '../pages/RequestForm'
 import { ProjectTablePage } from '../pages/ProjectTablePage'
@@ -525,11 +525,11 @@ test.describe('Flux 15 B — ce vede clientul', () => {
     await row.getByRole('button', { name: 'Model de contract', exact: true }).click()
     const window = sentWindow(page, 'Model de contract')
     await expect(window.getByText('De la consultant', { exact: true })).toBeVisible()
-    expect(await window.locator('p.whitespace-pre-wrap').innerText()).toBe(description)
+    expect(await window.locator('p.whitespace-pre-line').innerText()).toBe(description)
     await expect(window.getByText(/[Tt]ermen/)).toHaveCount(0)
     await expect(window.getByRole('button', { name: /Încarcă|Șterge/ })).toHaveCount(0)
     for (const file of files) {
-      expect(await clickDownload(page, window.getByRole('button', { name: new RegExp(`^${file.name}`) })), file.name).toBe(sha(file.buffer))
+      expect(await clickDownload(page, sentDownload(window, file.name)), file.name).toBe(sha(file.buffer))
     }
   })
 
@@ -898,7 +898,7 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
       await client.request(sent.id).getByRole('button', { name: 'Model nou', exact: true }).click()
       const window = sentWindow(clientPage, 'Model nou')
       await expect(window).toContainText('Descriere nouă.')
-      expect(await clickDownload(clientPage, window.getByRole('button', { name: /^Model nou\.pdf/ }))).toBe(sha(replacement.buffer))
+      expect(await clickDownload(clientPage, sentDownload(window, 'Model nou.pdf'))).toBe(sha(replacement.buffer))
     })
   }
 
@@ -981,10 +981,10 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
 
     // Descărcarea nereușită îl marchează doar pe el.
     await name.click()
-    await window.getByRole('button', { name: /^Pierdut\.pdf/ }).click()
-    await expect(window.getByRole('button', { name: /^Pierdut\.pdf/ })).toContainText('Indisponibil')
-    expect(await clickDownload(page, window.getByRole('button', { name: /^Bun\.pdf/ }))).toBe(sha(files[1].buffer))
-    await window.getByRole('button', { name: 'Închide' }).click()
+    await sentDownload(window, 'Pierdut.pdf').click()
+    await expect(sentFile(window, 'Pierdut.pdf')).toContainText('Indisponibil')
+    expect(await clickDownload(page, sentDownload(window, 'Bun.pdf'))).toBe(sha(files[1].buffer))
+    await window.getByRole('button', { name: 'Închide', exact: true }).click()
 
     // Un fișier adăugat alături: cel pierdut trece la coadă și rămâne marcat.
     await table.request(sent.id).hover()
@@ -1006,9 +1006,9 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
 
     // Redeschis fără reîncărcarea paginii, fișierul nou se descarcă.
     await name.click()
-    expect(await clickDownload(page, window.getByRole('button', { name: /^Nou\.pdf/ }))).toBe(sha(added.buffer))
-    await expect(window.getByRole('button', { name: /^Pierdut\.pdf/ })).toContainText('Indisponibil')
-    await window.getByRole('button', { name: 'Închide' }).click()
+    expect(await clickDownload(page, sentDownload(window, 'Nou.pdf'))).toBe(sha(added.buffer))
+    await expect(sentFile(window, 'Pierdut.pdf')).toContainText('Indisponibil')
+    await window.getByRole('button', { name: 'Închide', exact: true }).click()
     await table.request(sent.id).hover()
     await openEdit(page, 'Model cu două fișiere')
     await form.removeFile('Pierdut.pdf').click()
@@ -1130,16 +1130,16 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
 
     const body = (list: typeof before) => ({ attachments: list.map(file => ({ storage_path: file.path, original_name: file.name, mime_type: file.mime, file_size: file.size })) })
     await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, body([before[1], before[0]]))
-    expect(await clickDownload(page, window.getByRole('button', { name: /^Al doilea\.pdf/ }))).toBe(sha(files[1].buffer))
-    expect(await clickDownload(page, window.getByRole('button', { name: /^Primul\.pdf/ }))).toBe(sha(files[0].buffer))
+    expect(await clickDownload(page, sentDownload(window, 'Al doilea.pdf'))).toBe(sha(files[1].buffer))
+    expect(await clickDownload(page, sentDownload(window, 'Primul.pdf'))).toBe(sha(files[0].buffer))
     // Un fișier scos din document nu se mai descarcă, și nici altul în locul lui;
     // fereastra deschisă trece singură pe lista de acum.
     await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, body([before[1]]))
     expect((await downloadSha(team.client, sent.id, before[0].id)).status).toBe(404)
-    await window.getByRole('button', { name: /^Primul\.pdf/ }).click()
-    await expect(window.getByRole('button', { name: /^Primul\.pdf/ })).toHaveCount(0)
-    await expect(window).toContainText('Atașamente (1)')
-    expect(await clickDownload(page, window.getByRole('button', { name: /^Al doilea\.pdf/ }))).toBe(sha(files[1].buffer))
+    await sentDownload(window, 'Primul.pdf').click()
+    await expect(sentFile(window, 'Primul.pdf')).toHaveCount(0)
+    await expect(window.getByRole('heading', { name: 'Fișier atașat', exact: true })).toBeVisible()
+    expect(await clickDownload(page, sentDownload(window, 'Al doilea.pdf'))).toBe(sha(files[1].buffer))
     // O legătură cu un fișier de șablon care nu mai există nu golește documentul.
     await must(team.senior, 'PATCH', `/api/document-requests/${sent.id}`, { attachments: [{ storage_path: before[1].path, original_name: before[1].name, source_template_attachment_id: randomUUID() }] })
     expect(onlyDocument(project.id, 'Model schimbat').files.map(file => file.id)).toEqual([before[1].id])
@@ -1160,14 +1160,14 @@ test.describe('Flux 15 F — modificarea și ștergerea', () => {
     const page = await as(team.client)
     const table = await openProject(page, project)
     const window = sentWindow(page, 'Model marcat greșit')
-    const contract = window.getByRole('button', { name: /^Contract\.pdf/ })
+    const contract = sentFile(window, 'Contract.pdf')
     await table.request(sent.id).getByRole('button', { name: 'Model marcat greșit', exact: true }).click()
     const bucket = service.storage.from('project-files')
     await bucket.remove([stored.path])
-    await contract.click()
+    await sentDownload(window, 'Contract.pdf').click()
     await expect(contract).toContainText('Indisponibil')
     expect((await bucket.upload(stored.path, files[0].buffer, { contentType: files[0].mimeType })).error).toBeNull()
-    expect(await clickDownload(page, contract)).toBe(sha(files[0].buffer))
+    expect(await clickDownload(page, sentDownload(window, 'Contract.pdf'))).toBe(sha(files[0].buffer))
     await expect(contract).not.toContainText('Indisponibil')
     expect(marked()).toBe('f')
 
@@ -1556,7 +1556,7 @@ test.describe('Flux 15 I — drepturi, proiect încheiat, întoarcere', () => {
     const clientPage = await as(team.client)
     const client = await openProject(clientPage, project)
     await client.request(sent.id).getByRole('button', { name: 'Model final', exact: true }).click()
-    expect(await clickDownload(clientPage, sentWindow(clientPage, 'Model final').getByRole('button', { name: /^Model final\.pdf/ }))).toBe(sha(sent.files[0].buffer))
+    expect(await clickDownload(clientPage, sentDownload(sentWindow(clientPage, 'Model final'), 'Model final.pdf'))).toBe(sha(sent.files[0].buffer))
   })
 
   test('I4: versiunea dinainte deschide un proiect cu documente făcute de asta', async ({ team, as, seeds, newContext }) => {
@@ -1584,7 +1584,7 @@ test.describe('Flux 15 I — drepturi, proiect încheiat, întoarcere', () => {
       const row = oldTable.group(group).locator(`#request-${doc.id}`)
       await expect(row).toBeVisible()
       await row.getByRole('button', { name: 'Model făcut acum', exact: true }).click()
-      const window = sentWindow(old, 'Model făcut acum')
+      const window = previousSentWindow(old, 'Model făcut acum')
       await expect(window).toContainText('Anexa.docx')
       expect(await clickDownload(old, window.getByRole('button', { name: /^Contract\.pdf/ }))).toBe(sha(file.buffer))
       expect(problems).toEqual([])

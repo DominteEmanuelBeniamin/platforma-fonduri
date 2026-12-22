@@ -1,14 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client'
 import { useEffect, useMemo, useState, JSX, useRef, type CSSProperties } from 'react'
-import { createPortal } from 'react-dom'
 import {
   FileText,
   Plus,
-  Download,
   Upload,
-  Calendar,
-  X,
   Eye,
   FileSpreadsheet,
   FolderUp,
@@ -32,7 +28,6 @@ import type { PickedFile } from './document-requests/types'
 import SendDocumentModal from './document-requests/SendDocumentModal'
 import RequestFormDialog from './document-requests/RequestFormDialog'
 import ClientUploadDialog from './document-requests/ClientUploadDialog'
-import { buildPreviewPageUrl, isPreviewableFile, openInNewTab, downloadUrl } from '@/lib/file-preview'
 import { publishBlockers } from '@/lib/publish-rules'
 import { clientHiddenReason } from '@/lib/client-visibility'
 import { sentDocumentState } from '@/lib/sent-document'
@@ -316,7 +311,6 @@ export default function DocumentRequests({
   const [uploadTarget, setUploadTarget] = useState<{ request: DocumentRequest; startWith: 'files' | 'folder'; opener: HTMLElement } | null>(null)
   const [requestToDelete, setRequestToDelete] = useState<DocumentRequest | null>(null)
   const [deleteLoading, setDeleteLoading] = useState(false)
-  const [missingAttachments, setMissingAttachments] = useState<Set<string>>(() => new Set())
   // Pagina poate schimba grupul ca să arate documentul abia adăugat, iar asta ar
   // închide orice fereastră a listei, cu tot ce s-a scris în ea. O face doar cât
   // lista e pe ecran și nu e nimic deschis peste ea.
@@ -621,9 +615,6 @@ export default function DocumentRequests({
     setSendFiles(prev => prev.map(f => f.id === fileId ? { ...f, ...patch } : f))
   }
 
-  /** `''` ca nume: descarcă, dar păstrează numele trimis de server. */
-  const forceDownload = (url: string) => downloadUrl(url, '')
-
   const fetchRequests = async () => {
     // Dacă avem date externe, delegăm refresh-ul la pagina părinte
     if (externalRequests !== undefined) {
@@ -738,32 +729,6 @@ export default function DocumentRequests({
   // Cât se încarcă, formularul rămâne deschis: dacă pică ceva, ce s-a completat
   // trebuie să fie încă acolo.
   const dismissRequestForm = () => { if (!submitting) closeRequestForm() }
-
-  const fetchAttachmentSignedUrl = async (requestId: string, disposition?: 'inline', attachmentId?: string) => {
-    const res = await apiFetch(`/api/document-requests/${requestId}/attachment/signed-download`, {
-      method: 'POST',
-      body: JSON.stringify({ expiresIn: 60 * 5, ...(disposition ? { disposition } : {}), attachment_id: attachmentId }),
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      if (res.status === 404) {
-        setMissingAttachments(prev => new Set(prev).add(requestId))
-        await fetchRequests()
-      }
-      showToast('Nu am putut descărca modelul. Reîncearcă.', 'error')
-      return null
-    }
-    return data.url as string
-  }
-
-  const downloadAttachmentModel = async (requestId: string, attachmentId?: string, wasMissing = false) => {
-    const url = await fetchAttachmentSignedUrl(requestId, undefined, attachmentId)
-    if (!url) return
-    // Fișierul s-a găsit, deci serverul i-a șters marcajul. Lista se reîncarcă
-    // înainte: pornirea descărcării oprește în Safari cererile începute.
-    if (wasMissing) await fetchRequests()
-    forceDownload(url)
-  }
 
   const handleDeleteRequest = async () => {
     if (!requestToDelete) return
@@ -1435,7 +1400,7 @@ export default function DocumentRequests({
                   {/* Ce urmează sub rând e al clientului: zona de încărcare și
                       notele despre starea cererii. */}
                   <div className="px-2 empty:hidden [&>*]:mb-2.5 [&>*]:mt-0.5">
-                  {isClient && (req.attachment_missing_at || missingAttachments.has(req.id)) && (
+                  {isClient && req.attachment_missing_at && (
                     <div className="p-3 bg-[var(--sg-warn-soft)] border border-[var(--sg-warn)] rounded-[var(--radius-plate)]" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-start gap-2">
                         <AlertCircle className="w-4 h-4 text-[var(--sg-warn)] flex-shrink-0 mt-0.5" />
@@ -1661,119 +1626,23 @@ export default function DocumentRequests({
         />
       )}
 
-      {selectedOutgoingDoc && createPortal((
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center p-4" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}>
-          <div className="w-full max-w-lg overflow-hidden rounded-[var(--radius-plate)] bg-white shadow-xl">
-            <div className="flex items-start justify-between gap-4 border-b border-rule px-6 py-4">
-              <div className="min-w-0">
-                <div data-tooltip={sentState(selectedOutgoingDoc).hint} className="mb-2 inline-flex items-center gap-1.5 rounded-[var(--radius-plate)] border border-rule bg-paper-sunk px-2 py-0.5 text-xs font-semibold text-ink-soft">
-                  <FolderUp className="w-3 h-3" aria-hidden="true" />
-                  {sentState(selectedOutgoingDoc).label}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <h3 className="text-lg font-semibold text-ink break-words">{selectedOutgoingDoc.name}</h3>
-                  {isAdminOrConsultant && (
-                    <PublishStatusControl
-                      status={selectedOutgoingDoc.visibility ?? 'draft'}
-                      canPublish={canChange}
-                      showPublishedStatus={isAdminOrConsultant}
-                      onPublish={() => publishRequest(selectedOutgoingDoc.id)}
-                      clientVisible={isRequestClientVisible(selectedOutgoingDoc)}
-                      hiddenBecause={requestHiddenReason(selectedOutgoingDoc)}
-                    />
-                  )}
-                </div>
-                <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-soft">
-                  <Calendar className="w-3.5 h-3.5" />
-                  {new Date(selectedOutgoingDoc.created_at).toLocaleDateString('ro-RO', { day: 'numeric', month: 'short', year: 'numeric' })}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedOutgoingId(null)}
-                className="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-plate)] p-1 text-ink-faint hover:bg-paper-sunk hover:text-ink-soft pointer-coarse:h-11 pointer-coarse:w-11"
-                aria-label="Închide"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="max-h-[70vh] space-y-5 overflow-y-auto px-6 py-5">
-              {selectedOutgoingDoc.description && (
-                <div>
-                  <h4 className="mb-1 text-sm font-semibold text-ink">Descriere</h4>
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink">{selectedOutgoingDoc.description}</p>
-                </div>
-              )}
-
-              <div>
-                <h4 className="mb-2 text-sm font-semibold text-ink">
-                  Atașamente ({getRequestAttachments(selectedOutgoingDoc).length})
-                </h4>
-                <div className="space-y-2">
-                  {getRequestAttachments(selectedOutgoingDoc).map((attachment, index) => {
-                    // Pe fișier, nu pe document: unul lipsă nu le blochează pe
-                    // celelalte. Serverul îl marchează, lista reîncărcată îl aduce.
-                    const isMissing = Boolean(attachment.missing_at)
-                    const label = attachment.original_name || attachment.storage_path.split('/').pop() || `Document ${index + 1}`
-
-                    return (
-                      <div
-                        key={attachment.id || `${attachment.storage_path}-${index}`}
-                        className={`w-full flex items-center gap-3 rounded-[var(--radius-plate)] border px-4 py-3 text-left transition-colors ${
-                          isMissing
-                            ? 'border-[var(--sg-warn)] bg-[var(--sg-warn-soft)] text-[var(--sg-warn)]'
-                            // Neutru: verdele e semnalul „gata”, nu culoarea unui link.
-                            : 'border-rule bg-plate text-ink hover:bg-paper-sunk'
-                        }`}
-                      >
-                        {/* Marcajul se poate pune și după o întrerupere de rețea, deci
-                            nu blochează: o descărcare reușită îl șterge de pe server. */}
-                        <button data-tooltip={isMissing ? 'Fișierul nu era disponibil. Încearcă din nou' : 'Descarcă fișierul'}
-                          type="button"
-                          onClick={() => downloadAttachmentModel(selectedOutgoingDoc.id, attachment.id, isMissing)}
-                          className="flex min-w-0 flex-1 items-center gap-3 pointer-coarse:min-h-11"
-                        >
-                          {isMissing ? <AlertCircle className="w-5 h-5 flex-shrink-0" /> : <Download className="w-5 h-5 flex-shrink-0" />}
-                          <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">{label}</span>
-                          <span className={`text-xs font-semibold ${isMissing ? '' : 'text-[var(--sg-accent)]'}`}>{isMissing ? 'Indisponibil · Reîncearcă' : 'Descarcă'}</span>
-                        </button>
-                        {!isMissing && isPreviewableFile({ fileName: label }) && (
-                          <button
-                            type="button"
-                            onClick={() => openInNewTab(buildPreviewPageUrl({ type: 'attachment', id: selectedOutgoingDoc.id, name: label, attachmentId: attachment.id }))}
-                            title="Deschide"
-                            aria-label={`Deschide ${label}`}
-                            className="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-plate)] p-2 text-ink-soft hover:bg-paper-sunk hover:text-ink pointer-coarse:h-11 pointer-coarse:w-11"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {canChange && (
-              <div className="flex justify-center gap-2 border-t border-rule bg-paper-sunk px-6 py-4">
-                <button data-tooltip="Scoate documentul trimis din proiect — cere confirmare"
-                  type="button"
-                  onClick={() => {
-                    setRequestToDelete(selectedOutgoingDoc)
-                    setSelectedOutgoingId(null)
-                  }}
-                  className="inline-flex items-center justify-center gap-2 rounded-[var(--radius-plate)] border border-[var(--sg-danger)] bg-white px-3 py-2 text-sm font-medium text-[var(--sg-danger)] hover:bg-[var(--sg-danger-soft)] pointer-coarse:min-h-11"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  Șterge documentul
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      ), document.body)}
+      {/* Documentul trimis se deschide în fereastra cererilor, ca din link:
+          aceeași fișă, aceleași butoane pe fișier (feedback-ul lui Sandu, #148). */}
+      {selectedOutgoingDoc && (
+        <DocumentModal
+          request={selectedOutgoingDoc}
+          projectId={projectId}
+          onClose={() => setSelectedOutgoingId(null)}
+          onUpdate={fetchRequests}
+          clientEmail={clientEmail}
+          clientName={clientName}
+          projectTitle={projectTitle}
+          clientVisible={isRequestClientVisible(selectedOutgoingDoc)}
+          projectMembers={projectMembers}
+          canCloseRequest={canCloseRequests}
+          readOnly={readOnly}
+        />
+      )}
 
       <ConfirmDeleteModal
         isOpen={!!requestToDelete}

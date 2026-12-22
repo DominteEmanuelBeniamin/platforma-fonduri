@@ -8,7 +8,7 @@ import { AssigneePicker } from '../pages/AssigneePicker'
 import { DatePickerPanel, dayString, midNextMonth, todayIn } from '../pages/DatePicker'
 import { ClientUploadDialog } from '../pages/ClientUploadDialog'
 import { RequestForm } from '../pages/RequestForm'
-import { addSentDocument, documentsNamed, must, onlyDocument, projectSeed, sentWindow, sha, storedSha, sweepProjectStorage, testFile } from './document-trimis'
+import { addSentDocument, documentsNamed, must, onlyDocument, projectSeed, sentDownload, sentWindow, sha, storedSha, sweepProjectStorage, testFile } from './document-trimis'
 import type { Locator, Page } from '@playwright/test'
 import type { Team } from './fixtures'
 
@@ -296,10 +296,10 @@ test.describe('Flux 15 — document de trimis, cu degetul', () => {
     await noHorizontalScroll(clientPage)
     await clientRow.getByRole('button', { name, exact: true }).tap()
     const window = sentWindow(clientPage, name)
-    expect(await window.locator('p.whitespace-pre-wrap').innerText()).toBe(description)
+    expect(await window.locator('p.whitespace-pre-line').innerText()).toBe(description)
     expect(await smallTargets(window), 'fișa la client').toEqual([])
     for (const file of files) {
-      const [download] = await Promise.all([clientPage.waitForEvent('download'), window.getByRole('button', { name: new RegExp(`^${file.name}`) }).tap()])
+      const [download] = await Promise.all([clientPage.waitForEvent('download'), sentDownload(window, file.name).tap()])
       const chunks: Buffer[] = []
       for await (const chunk of await download.createReadStream()) chunks.push(chunk as Buffer)
       expect(sha(Buffer.concat(chunks)), file.name).toBe(sha(file.buffer))

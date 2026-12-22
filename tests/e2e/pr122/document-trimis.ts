@@ -1,7 +1,7 @@
 // Ajutoarele testelor despre documentele de trimis clientului (#148): fișiere cu
 // amprentă, apeluri API ca o anumită persoană, documente scrise direct în bază.
 import { createHash, randomUUID } from 'node:crypto'
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { BUCKET, anon, config, q, seedProject, service, sql, sqlJson, type Account, type ProjectSeed, type SeededProject } from './support'
 
 export const FAR = '2030-05-05T00:00:00.000Z'
@@ -170,7 +170,25 @@ export async function sweepProjectStorage(projectId: string) {
   if (removed.error) throw new Error('ștergerea fișierelor de test: ' + removed.error.message)
 }
 
-/** Fereastra documentului trimis, deschisă din rândul lui din tabel. */
+/**
+ * Fișa documentului trimis, deschisă din rândul lui din tabel: aceeași
+ * fereastră ca la cererile de documente (`DocumentModal`).
+ */
 export function sentWindow(page: Page, name: string) {
+  return page.getByRole('dialog').filter({ has: page.getByRole('heading', { name, exact: true, level: 2 }) })
+}
+
+/** Rândul unui fișier din fișă: numele, apoi „Deschide” și „Descarcă”. */
+export function sentFile(window: Locator, fileName: string) {
+  return window.getByText(fileName, { exact: true }).locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]')
+}
+
+/** Descărcarea unui fișier din fișă; la unul marcat lipsă, butonul e „Încearcă din nou”. */
+export function sentDownload(window: Locator, fileName: string) {
+  return sentFile(window, fileName).getByRole('button', { name: /^(Descarcă|Încearcă din nou)$/ })
+}
+
+/** Fereastra veche a documentului trimis, a versiunii dinainte de #148 (I4). */
+export function previousSentWindow(page: Page, name: string) {
   return page.locator('div.fixed').filter({ has: page.getByRole('heading', { name, exact: true, level: 3 }) })
 }
