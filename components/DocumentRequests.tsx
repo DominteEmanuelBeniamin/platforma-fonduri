@@ -5,7 +5,6 @@ import {
   FileText,
   Plus,
   Upload,
-  Eye,
   FileSpreadsheet,
   FolderUp,
   AlertCircle,
@@ -1112,7 +1111,6 @@ export default function DocumentRequests({
                             tooltip="Acțiuni document"
                             size="sm"
                             actions={[
-                              { label: 'Deschide', icon: <Eye className="w-3 h-3" />, onSelect: () => setSelectedOutgoingId(doc.id) },
                               { label: 'Modifică documentul', icon: <Pencil className="w-3 h-3" />, onSelect: () => openEditForm(doc) },
                               { label: 'Șterge documentul', icon: <Trash2 className="w-3 h-3" />, danger: true, onSelect: () => setRequestToDelete(doc) },
                             ]}
@@ -1481,7 +1479,6 @@ export default function DocumentRequests({
                           tooltip="Acțiuni document"
                           size="sm"
                           actions={[
-                            { label: 'Deschide', icon: <Eye className="w-3 h-3" />, onSelect: () => setSelectedOutgoingId(doc.id) },
                             { label: 'Modifică documentul', icon: <Pencil className="w-3 h-3" />, onSelect: () => openEditForm(doc) },
                             { label: 'Șterge documentul', icon: <Trash2 className="w-3 h-3" />, danger: true, onSelect: () => setRequestToDelete(doc) },
                           ]}
