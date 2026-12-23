@@ -2,6 +2,7 @@ import { displayedRequestStatus, requestStatusLabel } from './request-status.ts'
 import { activityStatus } from './activity-status.ts'
 import { requestOwnerId } from './calendar.ts'
 import { formatDate } from './signage.ts'
+import { sentDocumentState, sentGroupTitle } from './sent-document.ts'
 import { isEmptyQuery, searchItems, type SearchField, type SearchHit } from './search.ts'
 import type { ProjectPhase } from '@/components/ProjectPhasesSidebar'
 
@@ -17,6 +18,10 @@ export interface SearchResult {
   activityId: string | null
   activityName: string | null
   status: string | null
+  /** Documentul trimis clientului (#148): se găsește ca o cerere, dar nu așteaptă răspuns. */
+  sent?: boolean
+  /** Locul unui rezultat fără fază și activitate, când nu e „Cerere generală”. */
+  groupName?: string
   /** Ce se caută la rezultat (#112): titlul și descrierea se văd, restul apar în „Găsit în". */
   fields: SearchField[]
 }
@@ -33,6 +38,7 @@ interface SearchDocumentRequest {
   description?: string | null
   is_outgoing?: boolean
   deleted_at?: string | null
+  visibility?: string | null
   activity_id?: string | null
   status?: string | null
   status_before_close?: string | null
@@ -127,7 +133,10 @@ export function buildSearchIndex(
   }
 
   for (const req of allDocRequests) {
-    if (req.is_outgoing || req.deleted_at) continue
+    if (req.deleted_at) continue
+    // Documentele trimise stau sub activitatea lor sau în grupul lor (#148): se
+    // găsesc și ele, cu starea lor și după numele fișierelor trimise.
+    const sent = Boolean(req.is_outgoing)
     const activityId = req.activity?.id ?? req.activity_id ?? null
     const activityName = req.activity?.name ?? null
     const phaseId = req.activity?.phase_id ?? null
@@ -141,7 +150,8 @@ export function buildSearchIndex(
     const owner = [req.assigned_consultant, activity?.assigned_user, options.generalConsultant]
       .find(person => person?.id === ownerId)
     // Închisă din „Aprobat”, se arată „Aprobat” (ca peste tot).
-    const status = displayedRequestStatus(req)
+    const status = sent ? null : displayedRequestStatus(req)
+    const statusLabel = sent ? sentDocumentState(req, isClient ? 'client' : 'team').label : requestStatusLabel(status, isClient)
     const models = [req.attachment_original_name, ...(req.attachments ?? []).map(a => a.original_name)]
     results.push({
       id: req.id,
@@ -153,12 +163,14 @@ export function buildSearchIndex(
       activityId,
       activityName,
       status,
+      ...(sent ? { sent } : {}),
+      ...(sent && !activityId ? { groupName: sentGroupTitle(isClient ? 'client' : 'team') } : {}),
       fields: [
         ...baseFields(req.name, req.description ?? null),
         { key: 'responsabil', label: 'Responsabil', value: personName(owner), shown: false },
-        { key: 'status', label: 'Status', value: requestStatusLabel(status, isClient), shown: false },
+        { key: 'status', label: 'Status', value: statusLabel, shown: false },
         { key: 'termen', label: 'Termen', value: deadlineOf(req.deadline_at), shown: false },
-        { key: 'model', label: 'Model', value: [...new Set(models.filter(Boolean))].join(', '), shown: false },
+        { key: 'model', label: sent ? 'Fișier' : 'Model', value: [...new Set(models.filter(Boolean))].join(', '), shown: false },
       ],
     })
   }

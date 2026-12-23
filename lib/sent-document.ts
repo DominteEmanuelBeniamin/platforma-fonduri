@@ -37,6 +37,11 @@ export function sentDocumentState(doc: SentDocumentLike, viewer: 'team' | 'clien
   return { label: 'Trimis clientului', hint: 'Document de citit sau de completat; clientul nu trebuie să răspundă.' }
 }
 
+/** Grupul documentelor trimise direct din proiect, fără activitate: titlul din pagină și din căutare. */
+export function sentGroupTitle(viewer: 'team' | 'client'): string {
+  return viewer === 'client' ? 'Documente de la consultant' : 'Documente trimise clientului'
+}
+
 export type SentDocumentCount = { total: number; visible: number }
 
 /** Documentele trimise puse într-o activitate; cele șterse nu se numără. */

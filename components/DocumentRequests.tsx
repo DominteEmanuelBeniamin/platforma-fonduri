@@ -479,9 +479,16 @@ export default function DocumentRequests({
 
   useEffect(() => {
     if (!autoOpenRequestId) return
+    // Documentul trimis (#148) se deschide în lista care îl arată: activitatea
+    // lui sau grupul „Documente trimise clientului”, nu „Cereri generale”.
+    if ((activityId || section === 'sent') && outgoingDocs.some(doc => doc.id === autoOpenRequestId)) {
+      setSelectedOutgoingId(autoOpenRequestId)
+      return
+    }
+    if (section === 'sent') return
     const request = requests.find(r => r.id === autoOpenRequestId)
     if (request) setSelectedRequest(request)
-  }, [autoOpenRequestId, requests])
+  }, [autoOpenRequestId, requests, outgoingDocs, activityId, section])
 
   const isAdminOrConsultant = profile?.role === 'admin' || profile?.role === 'consultant'
   const isClient = profile?.role === 'client'

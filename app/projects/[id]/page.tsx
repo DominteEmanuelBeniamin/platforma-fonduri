@@ -84,7 +84,7 @@ import { buildSearchIndex, type SearchResult } from '@/lib/projectSearch'
 import { buildProjectChatHref } from '@/lib/project-chat-links'
 import { clientHiddenReason, isClientVisibleActivity, isClientVisibleDocument, isClientVisiblePhase } from '@/lib/client-visibility'
 import { clientVisibilitySummary, notVisibleFilter } from '@/lib/client-visibility-summary'
-import { activitySentDocuments, sentDocumentsLabel } from '@/lib/sent-document'
+import { activitySentDocuments, sentDocumentsLabel, sentGroupTitle } from '@/lib/sent-document'
 import { ClientVisibilityCount } from '@/components/project-table/ClientVisibilityCount'
 import { publishBlockers } from '@/lib/publish-rules'
 import { serverMessage, transitionFailureVariant } from '@/lib/api-error'
@@ -1280,9 +1280,10 @@ function ProjectDetailsContent() {
       setExpandedPhases(new Set([phaseId]))
       setExpandedActivityIds(prev => new Set(prev).add(activityId))
     } else {
-      // Cerere generală → secțiunea distinctă
-      setActivePhaseId(GENERAL_ID)
-      setExpandedPhases(new Set([GENERAL_ID]))
+      // Cerere generală sau document trimis din proiect → grupul lui
+      const groupId = isSentDocument(requestId) ? SENT_ID : GENERAL_ID
+      setActivePhaseId(groupId)
+      setExpandedPhases(new Set([groupId]))
     }
     if (requestId) {
       setAutoOpenRequestId(requestId)
@@ -1418,7 +1419,7 @@ function ProjectDetailsContent() {
   // Un grup selectat rămâne vizibil și gol, ca să poată explica lipsa conținutului.
   const showGeneralGroup = focusId === GENERAL_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && !r.is_outgoing && !(r.activity?.id ?? r.activity_id))
   const showSentGroup = focusId === SENT_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && r.is_outgoing && !(r.activity?.id ?? r.activity_id))
-  const sentTitle = isClient ? 'Documente de la consultant' : 'Documente trimise clientului'
+  const sentTitle = sentGroupTitle(isClient ? 'client' : 'team')
   const [sendOpen, setSendOpen] = useState(false)
 
   // ─── Selecția și acțiunile în bloc (#152) ──────────────────────────────────
@@ -1700,7 +1701,8 @@ function ProjectDetailsContent() {
     setLandingView('table')
     setActivePhaseId(phaseId)
     setExpandedPhases(prev => new Set(prev).add(phaseId))
-    focusPhase(phaseId)
+    // Ca linkul din notificare: documentul trimis din proiect stă în grupul lui.
+    focusPhase(phaseId === GENERAL_ID && result.sent ? SENT_ID : phaseId)
     if (result.activityId) {
       setExpandedActivityIds(prev => new Set(prev).add(result.activityId!))
     }
@@ -2553,6 +2555,7 @@ function ProjectDetailsContent() {
                       projectTitle={project?.title}
                       readOnly={projectClosed}
                       filteredRequestIds={visibilityFilter?.requests}
+                      autoOpenRequestId={autoOpenRequestId}
                     />
                   </TableGroup>
                 )}
