@@ -5,6 +5,7 @@ import { X, Paperclip, AlertCircle } from 'lucide-react'
 import { FeedbackMessage } from '@/components/FeedbackMessage'
 import { REQUIREMENT_TYPES, REQUIREMENT_LABELS, type RequirementType } from '@/lib/requirement-type'
 import type { TemplateAttachment } from './types'
+import { normalizeFileName } from './utils'
 import { formatFileSize } from '@/lib/client-upload'
 import { DateField } from '@/components/ui/DatePicker'
 import { useEffect, useRef, useState } from 'react'
@@ -30,7 +31,9 @@ export default function RequestFormDialog({
   name,
   description,
   outgoing, onOutgoingChange,
+  outgoingFixed = false,
   goesToSentGroup = false,
+  sentFileNames,
   category, onCategoryChange,
   deadline, onDeadlineChange,
   templateFiles, onTemplateFilesChange, onPickTemplateFiles,
@@ -49,8 +52,12 @@ export default function RequestFormDialog({
   description: string
   /** Document de trimis clientului. Se alege la creare; la editare e al rândului. */
   outgoing: boolean; onOutgoingChange: (v: boolean) => void
+  /** Din grupul „Documente trimise clientului”: e mereu document de trimis, deci fără bifă. */
+  outgoingFixed?: boolean
   /** Din „Cereri generale”: documentul ajunge în alt grup, deci formularul o spune. */
   goesToSentGroup?: boolean
+  /** Numele (normalizate) ale fișierelor deja trimise în alte documente, pentru avertismentul de nume dublu. */
+  sentFileNames?: ReadonlySet<string>
   category: RequirementType; onCategoryChange: (v: RequirementType) => void
   deadline: string; onDeadlineChange: (v: string) => void
   templateFiles: File[]
@@ -130,6 +137,18 @@ export default function RequestFormDialog({
       ? templateFiles.map(file => file.name).join(', ')
       : editing ? 'Adaugă modele (opțional)' : 'Atașează modele (opțional)'
 
+  // Un fișier nou cu numele unuia deja trimis sau deja în listă: se poate, dar
+  // probabil e același document de două ori (#148).
+  const nameWarning = (file: File, index: number) => {
+    if (!outgoing) return null
+    const key = normalizeFileName(file.name)
+    if (!key) return null
+    if (sentFileNames?.has(key)) return 'Există deja un document trimis cu acest nume'
+    const inForm = templateAttachments.some(attachment => normalizeFileName(attachment.original_name) === key)
+      || templateFiles.some((other, otherIndex) => otherIndex < index && normalizeFileName(other.name) === key)
+    return inForm ? 'Ai ales deja un fișier cu acest nume' : null
+  }
+
   // Butonul scos odată cu rândul lui ar lăsa focusul în gol.
   const focusFileButton = () => fileButtonRef.current?.focus()
 
@@ -176,7 +195,7 @@ export default function RequestFormDialog({
               }}
               className="space-y-4"
             >
-          {!editing && (
+          {!editing && !outgoingFixed && (
             <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-[var(--radius-plate)] border border-[var(--sg-accent)] bg-[var(--sg-accent-soft)] px-3 py-2">
               <input
                 type="checkbox"
@@ -198,7 +217,9 @@ export default function RequestFormDialog({
 
           <div className={outgoing ? '' : 'grid grid-cols-1 sm:grid-cols-2 gap-4'}>
             <div>
-              <label htmlFor="request-name" className="mb-1.5 block text-sm font-semibold text-ink">Titlu document</label>
+              <label htmlFor="request-name" className="mb-1.5 block text-sm font-semibold text-ink">
+                Titlu document<span className="ml-0.5 text-[var(--sg-danger)]" aria-hidden="true">*</span>
+              </label>
               <input
                 id="request-name"
                 type="text"
@@ -248,11 +269,16 @@ export default function RequestFormDialog({
             </fieldset>
           )}
 
-          <div role={outgoing ? 'group' : undefined} aria-labelledby={outgoing ? 'request-files-label' : undefined}>
+          <div role={outgoing ? 'group' : undefined} aria-labelledby={outgoing ? 'request-files-label' : undefined} aria-describedby={outgoing ? 'request-files-hint' : undefined}>
             {outgoing && (
-              <span id="request-files-label" className="mb-1.5 block text-sm font-semibold text-ink">
-                Documente atașate<span className="ml-0.5 text-[var(--sg-danger)]" aria-hidden="true">*</span>
-              </span>
+              <>
+                <span id="request-files-label" className="block text-sm font-semibold text-ink">
+                  Documente atașate<span className="ml-0.5 text-[var(--sg-danger)]" aria-hidden="true">*</span>
+                </span>
+                <p id="request-files-hint" className="mb-1.5 text-xs text-ink-soft">
+                  Poți pune mai multe fișiere în același document: clientul le primește împreună, sub titlul de mai sus.
+                </p>
+              </>
             )}
             <div className="flex flex-col sm:flex-row items-stretch gap-3">
               <div className="min-w-0 flex-1">
@@ -322,24 +348,35 @@ export default function RequestFormDialog({
                   </div>
                 )
               })}
-              {templateFiles.map((file, index) => (
-                <div key={`${file.name}-${file.size}-${index}`} className="flex items-center gap-2 text-xs text-[var(--sg-accent)]">
-                  <Paperclip className="w-3.5 h-3.5 text-[var(--sg-accent)] flex-shrink-0" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                  <span className="shrink-0 text-[var(--sg-accent)]">{formatFileSize(file.size)}</span>
-                  <button data-tooltip="Scoate fișierul din listă"
-                    type="button"
-                    aria-label={`Elimină ${file.name}`}
-                    onClick={() => {
-                      onTemplateFilesChange(current => current.filter((_, fileIndex) => fileIndex !== index))
-                      focusFileButton()
-                    }}
-                    className={removeButtonClass}
-                  >
-                    Elimină
-                  </button>
-                </div>
-              ))}
+              {templateFiles.map((file, index) => {
+                const warning = nameWarning(file, index)
+                return (
+                  <div key={`${file.name}-${file.size}-${index}`}>
+                    <div className="flex items-center gap-2 text-xs text-[var(--sg-accent)]">
+                      <Paperclip className="w-3.5 h-3.5 text-[var(--sg-accent)] flex-shrink-0" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                      <span className="shrink-0 text-[var(--sg-accent)]">{formatFileSize(file.size)}</span>
+                      <button data-tooltip="Scoate fișierul din listă"
+                        type="button"
+                        aria-label={`Elimină ${file.name}`}
+                        onClick={() => {
+                          onTemplateFilesChange(current => current.filter((_, fileIndex) => fileIndex !== index))
+                          focusFileButton()
+                        }}
+                        className={removeButtonClass}
+                      >
+                        Elimină
+                      </button>
+                    </div>
+                    {warning && (
+                      <p className="mt-0.5 flex items-center gap-1 pl-5 text-xs font-medium text-[var(--sg-warn)]">
+                        <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        {warning}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
           {templateFileError && <FeedbackMessage variant="error" className="text-xs"><span className="whitespace-pre-line">{templateFileError}</span></FeedbackMessage>}

@@ -25,7 +25,7 @@ import { useToast } from '@/app/providers/ToastProvider'
 import { usePatchField } from '@/hooks/usePatchField'
 import { useReminderStates } from '@/hooks/useReminderStates'
 import type { PickedFile } from './document-requests/types'
-import SendDocumentModal from './document-requests/SendDocumentModal'
+import { normalizeFileName } from './document-requests/utils'
 import RequestFormDialog from './document-requests/RequestFormDialog'
 import ClientUploadDialog from './document-requests/ClientUploadDialog'
 import { publishBlockers } from '@/lib/publish-rules'
@@ -215,12 +215,10 @@ interface DocumentRequestsProps {
   prepareReopen?: boolean
   /**
    * `sent`: doar documentele trimise clientului, ca grup separat de cererile
-   * generale (S-20). Butonul „Trimite documente” stă în antetul grupului, deci
-   * dialogul lui se deschide din pagină (`sendOpen`).
+   * generale (S-20). „Trimite documente” stă jos, sub rânduri, ca adăugarea
+   * din celelalte grupuri, și deschide formularul cererilor (#148).
    */
   section?: 'requests' | 'sent'
-  sendOpen?: boolean
-  onSendOpenChange?: (open: boolean) => void
   /**
    * Un document de trimis adăugat de aici, fără activitate, ajunge în grupul
    * „Documente trimise clientului”: pagina îl deschide și duce la rând.
@@ -258,8 +256,6 @@ export default function DocumentRequests({
   readOnly = false,
   prepareReopen = false,
   section = 'requests',
-  sendOpen,
-  onSendOpenChange,
   onSentCreated,
 }: DocumentRequestsProps) {
   const { loading: authLoading, token, profile, apiFetch } = useAuth()
@@ -297,13 +293,8 @@ export default function DocumentRequests({
   // Lacăt sincron: două apăsări în aceeași clipă nu fac două înregistrări.
   const submittingRef = useRef(false)
 
-  // Trimitere documente către client (is_outgoing)
-  const [ownSendOpen, setOwnSendOpen] = useState(false)
-  const showSendDoc = sendOpen ?? ownSendOpen
-  const setShowSendDoc = onSendOpenChange ?? setOwnSendOpen
+  // Documentul trimis clientului (is_outgoing) deschis în fereastra lui.
   const [selectedOutgoingId, setSelectedOutgoingId] = useState<string | null>(null)
-  const [sendFiles, setSendFiles] = useState<PickedFile[]>([])
-  const [sendSubmitting, setSendSubmitting] = useState(false)
 
   // Încărcarea clientului: dialogul unei singure cereri. Fișierele alese stau
   // în dialog, nu aici — o listă comună pe activitate le trimitea la cererea
@@ -315,7 +306,7 @@ export default function DocumentRequests({
   // închide orice fereastră a listei, cu tot ce s-a scris în ea. O face doar cât
   // lista e pe ecran și nu e nimic deschis peste ea.
   const sentCreatedRef = useRef<((id: string) => void) | null>(null)
-  const somethingOpen = showForm || !!selectedRequest || !!selectedOutgoingId || !!uploadTarget || !!requestToDelete || showSendDoc
+  const somethingOpen = showForm || !!selectedRequest || !!selectedOutgoingId || !!uploadTarget || !!requestToDelete
   useEffect(() => {
     sentCreatedRef.current = somethingOpen ? null : onSentCreated ?? null
     return () => { sentCreatedRef.current = null }
@@ -472,6 +463,20 @@ export default function DocumentRequests({
   // Din lista vie, nu o copie de la deschidere: fereastra arată fișierele și
   // starea de acum, și după ce echipa le schimbă.
   const selectedOutgoingDoc: DocumentRequest | null = projectSentDocs.find(doc => doc.id === selectedOutgoingId) ?? null
+  // Fișierele celorlalte documente trimise din proiect, toate, nu doar primul din
+  // fiecare: formularul avertizează la un nume deja trimis (#148). Documentul
+  // modificat nu se compară cu el însuși, ca un fișier să poată fi înlocuit.
+  const sentFileNames = useMemo(() => {
+    const names = new Set<string>()
+    for (const doc of projectSentDocs as DocumentRequest[]) {
+      if (doc.id === editingRequest?.id) continue
+      for (const fileName of [doc.attachment_original_name, ...(doc.attachments ?? []).map(attachment => attachment.original_name)]) {
+        const key = normalizeFileName(fileName)
+        if (key) names.add(key)
+      }
+    }
+    return names
+  }, [projectSentDocs, editingRequest])
   const outgoingDocs = useMemo(
     () => projectSentDocs.filter((r: any) => activityId ? r.activity_id === activityId : !r.activity_id),
     [projectSentDocs, activityId],
@@ -571,57 +576,6 @@ export default function DocumentRequests({
     } finally { setReqOrder(null) }
   }
 
-  const sendFileStats = useMemo(() => {
-    const total = sendFiles.length
-    const valid = sendFiles.filter(f => !f.validationError && f.uploadStatus !== 'success').length
-    const invalid = sendFiles.filter(f => f.validationError).length
-    const totalSize = sendFiles.reduce((sum, f) => sum + f.size, 0)
-    const uploading = sendFiles.filter(f => f.uploadStatus === 'uploading').length
-
-    return { total, valid, invalid, totalSize, uploading }
-  }, [sendFiles])
-
-  const closeSendDoc = () => {
-    if (sendSubmitting) return
-    setShowSendDoc(false)
-    setSendFiles([])
-  }
-
-  const processSendFiles = (fileList: FileList | null) => {
-    const files = Array.from(fileList ?? [])
-    if (files.length === 0) return
-
-    setSendFiles(prev => {
-      const next: PickedFile[] = []
-
-      for (const file of files) {
-        const picked: PickedFile = {
-          id: `${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
-          file,
-          name: file.name,
-          size: file.size,
-          type: file.type || 'application/octet-stream',
-          relativePath: null,
-          uploadStatus: 'pending',
-          uploadProgress: 0,
-        }
-        const error = validateFile(file, [...prev, ...next])
-        if (error) picked.validationError = error
-        next.push(picked)
-      }
-
-      return [...prev, ...next]
-    })
-  }
-
-  const removeSendFile = (fileId: string) => {
-    setSendFiles(prev => prev.filter(f => f.id !== fileId))
-  }
-
-  const updateSendFile = (fileId: string, patch: Partial<PickedFile>) => {
-    setSendFiles(prev => prev.map(f => f.id === fileId ? { ...f, ...patch } : f))
-  }
-
   const fetchRequests = async () => {
     // Dacă avem date externe, delegăm refresh-ul la pagina părinte
     if (externalRequests !== undefined) {
@@ -702,6 +656,19 @@ export default function DocumentRequests({
       return
     }
     resetRequestForm()
+    setShowForm(true)
+  }
+
+  // „Trimite documente”: același formular, deja document de trimis (#148). Din
+  // grupul lui bifa nici nu se arată, ca la „Modifică documentul”.
+  const openSendForm = () => {
+    if (showForm && !editingRequest && outgoing) {
+      setShowForm(false)
+      resetRequestForm()
+      return
+    }
+    resetRequestForm()
+    setOutgoing(true)
     setShowForm(true)
   }
 
@@ -891,78 +858,6 @@ export default function DocumentRequests({
     if (outgoing && createdId && !activityId) sentCreatedRef.current?.(createdId)
   }
 
-  // Trimite documente către client: fiecare fișier devine o intrare is_outgoing.
-  const handleSendDocument = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const filesToSend = sendFiles.filter(f => !f.validationError && f.uploadStatus !== 'success')
-    if (filesToSend.length === 0) return
-
-    setSendSubmitting(true)
-    const failures: { id: string; name: string; error: string }[] = []
-    let successful = 0
-
-    try {
-      for (const pickedFile of filesToSend) {
-        updateSendFile(pickedFile.id, { uploadStatus: 'uploading', uploadProgress: 0, uploadError: undefined })
-
-        try {
-          const initRes = await apiFetch(`/api/projects/${projectId}/document-requests/attachment/init`, {
-            method: 'POST',
-            body: JSON.stringify({
-              name: pickedFile.name,
-              size: pickedFile.size,
-              type: pickedFile.type,
-            }),
-          })
-          const init = await initRes.json().catch(() => ({}))
-          if (!initRes.ok) throw new Error(init?.error || 'Inițializarea încărcării a eșuat')
-
-          const putRes = await fetch(init.signedUploadUrl, {
-            method: 'PUT',
-            headers: {
-              Authorization: `Bearer ${init.token}`,
-              'Content-Type': pickedFile.type,
-            },
-            body: pickedFile.file,
-          })
-          if (!putRes.ok) throw new Error('Încărcarea fișierului a eșuat')
-
-          const res = await apiFetch(`/api/projects/${projectId}/document-requests`, {
-            method: 'POST',
-            body: JSON.stringify({
-              name: pickedFile.name,
-              is_outgoing: true,
-              attachment_path: init.storagePath,
-              attachment_original_name: pickedFile.name,
-              activity_id: null,
-            }),
-          })
-          const data = await res.json().catch(() => ({}))
-          if (!res.ok) throw new Error(data?.error || 'Trimiterea documentului a eșuat')
-
-          successful += 1
-          updateSendFile(pickedFile.id, { uploadStatus: 'success', uploadProgress: 100 })
-        } catch {
-          const message = 'Trimiterea documentului a eșuat. Reîncearcă.'
-          failures.push({ id: pickedFile.id, name: pickedFile.name, error: message })
-          updateSendFile(pickedFile.id, { uploadStatus: 'error', uploadError: message })
-        }
-      }
-
-      if (successful > 0) await fetchRequests()
-
-      if (failures.length === 0) {
-        setSendFiles([])
-        setShowSendDoc(false)
-      } else {
-        setSendFiles(prev => prev.filter(f => f.validationError || failures.some(fail => fail.id === f.id)))
-        showToast(`${successful} documente au fost trimise, iar ${failures.length} au eșuat. Verifică lista fișierelor.`, 'warning')
-      }
-    } finally {
-      setSendSubmitting(false)
-    }
-  }
-
   type ReqFile = NonNullable<DocumentRequest['files']>[number]
 
   const requestMeta = useMemo(() => {
@@ -1092,7 +987,7 @@ export default function DocumentRequests({
                   <button
                     type="button"
                     title="Trimite documente"
-                    onClick={() => setShowSendDoc(true)}
+                    onClick={openSendForm}
                     className="flex items-center gap-2 whitespace-nowrap px-3 sm:px-4 py-2.5 rounded-[var(--radius-plate)] text-sm font-medium transition-all bg-[var(--sg-ok)] text-white hover:brightness-90"
                   >
                     <Upload className="w-4 h-4" aria-hidden="true" /><span className="hidden sm:inline">Trimite documente</span><span className="sr-only sm:hidden">Trimite documente</span>
@@ -1117,7 +1012,9 @@ export default function DocumentRequests({
         name={name}
         description={description}
         outgoing={outgoing} onOutgoingChange={setOutgoing}
-        goesToSentGroup={!activityId}
+        outgoingFixed={section === 'sent'}
+        goesToSentGroup={!activityId && section !== 'sent'}
+        sentFileNames={sentFileNames}
         category={category} onCategoryChange={setCategory}
         deadline={deadline} onDeadlineChange={setDeadline}
         templateFiles={templateFiles} onTemplateFilesChange={setTemplateFiles}
@@ -1135,7 +1032,7 @@ export default function DocumentRequests({
           <div style={{ '--sent-cols': sentColumns } as CSSProperties}>
             {shownOutgoingDocs.length === 0 ? (
               <p className="px-3 py-3 text-sm text-ink-soft">
-                {outgoingDocs.length > 0 ? 'Clientul vede toate documentele trimise.' : isClient ? 'Niciun document publicat de consultant încă.' : projectSentDocs.length > 0 ? 'Documentele puse într-o activitate stau sub ea. Aici apar cele trimise pentru tot proiectul.' : canChange ? 'Niciun document trimis încă. Trimite-le cu „Trimite documente”, sus.' : 'Niciun document trimis încă.'}
+                {outgoingDocs.length > 0 ? 'Clientul vede toate documentele trimise.' : isClient ? 'Niciun document publicat de consultant încă.' : projectSentDocs.length > 0 ? 'Documentele puse într-o activitate stau sub ea. Aici apar cele trimise pentru tot proiectul.' : 'Niciun document trimis încă.'}
               </p>
             ) : (
               <>
@@ -1226,6 +1123,18 @@ export default function DocumentRequests({
                   </div>
                 ))}
               </>
+            )}
+            {/* Jos, sub rânduri, ca adăugarea din celelalte grupuri (#148). */}
+            {canChange && (
+              <button
+                type="button"
+                onClick={openSendForm}
+                data-tooltip="Trimite clientului fișiere de citit sau de completat — nu așteaptă un răspuns"
+                className="flex min-h-11 w-full items-center gap-2 px-3 text-left text-xs font-medium text-[var(--sg-accent)] transition-colors duration-[120ms] hover:bg-[var(--sg-accent-soft)] pointer-fine:min-h-8"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Trimite documente
+              </button>
             )}
           </div>
         ) : (
@@ -1702,20 +1611,6 @@ export default function DocumentRequests({
           getFileIcon={getFileIcon}
         />
       )}
-
-      <SendDocumentModal
-        open={showSendDoc}
-        files={sendFiles}
-        fileStats={sendFileStats}
-        submitting={sendSubmitting}
-        outgoingDocs={projectSentDocs}
-        onClose={closeSendDoc}
-        onSubmit={handleSendDocument}
-        onPickFiles={processSendFiles}
-        onRemoveFile={removeSendFile}
-        onClearFiles={() => setSendFiles([])}
-        getFileIcon={getFileIcon}
-      />
     </>
   )
 }

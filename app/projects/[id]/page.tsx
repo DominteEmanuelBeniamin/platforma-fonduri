@@ -29,7 +29,6 @@ import {
   ListTodo,
   ChevronsDownUp,
   ChevronsUpDown,
-  Upload,
   PanelLeftOpen,
   CircleDashed,
   Eye,
@@ -1420,7 +1419,6 @@ function ProjectDetailsContent() {
   const showGeneralGroup = focusId === GENERAL_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && !r.is_outgoing && !(r.activity?.id ?? r.activity_id))
   const showSentGroup = focusId === SENT_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && r.is_outgoing && !(r.activity?.id ?? r.activity_id))
   const sentTitle = sentGroupTitle(isClient ? 'client' : 'team')
-  const [sendOpen, setSendOpen] = useState(false)
 
   // ─── Selecția și acțiunile în bloc (#152) ──────────────────────────────────
   // Selecția ține de proiect și de vedere (inclusiv faza aleasă din panou):
@@ -2527,23 +2525,10 @@ function ProjectDetailsContent() {
                       : undefined}
                     meta={isClient ? 'Fișiere trimise de consultant, de citit sau de completat.' : 'Fișiere de citit sau de completat; clientul nu trebuie să răspundă.'}
                     badges={canEdit ? <ClientVisibilityCount count={visibilitySummary.sent} /> : undefined}
-                    actions={canChange ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => { openGroups(SENT_ID); setSendOpen(true) }}
-                        data-tooltip="Trimite clientului fișiere de citit sau de completat — nu așteaptă un răspuns"
-                      >
-                        <Upload className="h-4 w-4" aria-hidden="true" />
-                        Trimite documente
-                      </Button>
-                    ) : undefined}
                   >
                     <DocumentRequests
                       key="__trimise__"
                       section="sent"
-                      sendOpen={sendOpen}
-                      onSendOpenChange={setSendOpen}
                       projectId={projectId}
                       activityId={null}
                       activityName={sentTitle}

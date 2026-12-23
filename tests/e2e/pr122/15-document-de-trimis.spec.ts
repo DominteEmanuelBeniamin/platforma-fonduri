@@ -49,6 +49,14 @@ async function openProject(page: Page, project: SeededProject, expand: string | 
   return table
 }
 
+/** „Trimite documente”, jos în grupul documentelor trimise: formularul cererilor, fără bifă (#148). */
+async function openSend(page: Page, table: ProjectTablePage) {
+  const form = new RequestForm(page)
+  await table.group(SENT_GROUP).getByRole('button', { name: 'Trimite documente', exact: true }).click()
+  await expect(form.root).toHaveAccessibleName('Document de trimis clientului')
+  return form
+}
+
 async function fillSent(form: RequestForm, name: string, files: TestFile[], description = '') {
   await form.outgoing.check()
   await form.name.fill(name)
@@ -302,7 +310,9 @@ test.describe('Flux 15 A — adăugarea', () => {
     const form = await RequestForm.openIn(page, table.activity(activityId))
     await expect(form.root).toHaveAccessibleName('Cerere de document nouă')
     await expect(form.root).toHaveAccessibleDescription('Completează detaliile cererii pentru client.')
-    for (const label of ['Titlu document', 'Termen limită', 'Instrucțiuni', 'Tip cerință', 'Atașează modele (opțional)']) {
+    // Singura schimbare: titlul are steluța de câmp obligatoriu (#148), ca fișierele documentului de trimis.
+    await expect(form.root.locator('label[for="request-name"]')).toHaveText('Titlu document*')
+    for (const label of ['Termen limită', 'Instrucțiuni', 'Tip cerință', 'Atașează modele (opțional)']) {
       await expect(form.root.getByText(label, { exact: true }).first(), label).toBeVisible()
     }
     await expect(form.submit).toHaveText('Trimite cerere')
@@ -845,10 +855,70 @@ test.describe('Flux 15 E — pagina clientului și „Cereri generale”', () =>
     const { project } = await seedWithClientDocument(team, 'nume-dublu', { name: 'Model de contract', files: [testFile('Contract.pdf')] })
     seeds.projects.add(project.id)
     const page = await as(team.senior)
-    await openProject(page, project, null)
-    await page.getByRole('button', { name: 'Trimite documente' }).click()
-    await page.locator('input[type="file"]').last().setInputFiles([testFile('Contract.pdf')])
-    await expect(page.getByText(/Există deja un document trimis cu acest nume/)).toBeVisible()
+    const table = await openProject(page, project, null)
+    const form = await openSend(page, table)
+    await form.files.setInputFiles([testFile('Contract.pdf')])
+    await expect(form.root.getByText('Există deja un document trimis cu acest nume', { exact: true })).toBeVisible()
+  })
+
+  test('E8: „Trimite documente” stă jos și deschide formularul cererilor: titlu, instrucțiuni și mai multe fișiere într-un document', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'trimite-jos'))
+    seeds.projects.add(project.id)
+    const page = await as(team.senior)
+    const table = await openProject(page, project, null)
+    const group = table.group(SENT_GROUP)
+    const button = group.getByRole('button', { name: 'Trimite documente', exact: true })
+    await expect(button).toHaveCount(1)
+    const form = await openSend(page, table)
+    // Ca la „Modifică documentul”: e mereu document de trimis, deci fără bifă, termen sau tip.
+    await expect(form.outgoing).toHaveCount(0)
+    await expect(form.deadline).toHaveCount(0)
+    await expect(form.types).toHaveCount(0)
+    await expect(form.root.locator('label[for="request-name"]')).toHaveText('Titlu document*')
+    await expect(form.root.getByText('Poți pune mai multe fișiere în același document', { exact: false })).toBeVisible()
+    const name = 'Pachet de depunere ' + tag()
+    await form.name.fill(name)
+    await form.description.fill('Citește-le înainte de semnare.')
+    await form.files.setInputFiles([testFile('Anexa 1.pdf'), testFile('Anexa 2.pdf')])
+    await form.submit.click()
+    await form.expectClosed()
+
+    const doc = onlyDocument(project.id, name)
+    expect(doc.is_outgoing).toBe(true)
+    expect(doc.activity_id).toBeNull()
+    expect(doc.description).toBe('Citește-le înainte de semnare.')
+    expect(doc.files.map(file => file.name)).toEqual(['Anexa 1.pdf', 'Anexa 2.pdf'])
+    const row = group.locator(`#request-${doc.id}`)
+    await expect(row).toBeVisible()
+    // Butonul rămâne sub rânduri, ca „Adaugă cerere de document nouă”.
+    const [rowBox, buttonBox] = [await row.boundingBox(), await button.boundingBox()]
+    expect(buttonBox!.y).toBeGreaterThanOrEqual(rowBox!.y + rowBox!.height - 1)
+  })
+
+  test('E9: numele dublu se caută în toate fișierele documentelor trimise; la modificare, nu în documentul însuși', async ({ team, as, seeds }) => {
+    const project = await seedProject(projectSeed(team, 'nume-dublu-toate'))
+    seeds.projects.add(project.id)
+    const sent = await addSentDocument(project, null, { name: 'Procedura de achiziții', files: [testFile('Procedura.pdf'), testFile('Anexa achiziții.pdf')] })
+    const page = await as(team.senior)
+    const table = await openProject(page, project, null)
+
+    // Al doilea fișier al unui document, nu doar primul.
+    const form = await openSend(page, table)
+    await form.files.setInputFiles([testFile('Anexa achiziții.pdf')])
+    await expect(form.root.getByText('Există deja un document trimis cu acest nume', { exact: true })).toBeVisible()
+    await form.root.getByRole('button', { name: 'Închide' }).click()
+    await form.expectClosed()
+
+    // Înlocuit în același document, fișierul cu același nume nu e „deja trimis”.
+    await table.request(sent.id).hover()
+    const edit = await openEdit(page, 'Procedura de achiziții')
+    await edit.removeFile('Anexa achiziții.pdf').click()
+    await edit.files.setInputFiles([testFile('Anexa achiziții.pdf', 900)])
+    await expect(edit.root.getByText('Anexa achiziții.pdf', { exact: true })).toBeVisible()
+    await expect(edit.root.getByText(/Există deja un document trimis|Ai ales deja un fișier/)).toHaveCount(0)
+    // Unul rămas în listă, da.
+    await edit.files.setInputFiles([testFile('Procedura.pdf', 900)])
+    await expect(edit.root.getByText('Ai ales deja un fișier cu acest nume', { exact: true })).toBeVisible()
   })
 })
 
