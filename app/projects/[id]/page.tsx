@@ -29,7 +29,6 @@ import {
   ListTodo,
   ChevronsDownUp,
   ChevronsUpDown,
-  Upload,
   PanelLeftOpen,
   CircleDashed,
   Eye,
@@ -84,6 +83,7 @@ import { buildSearchIndex, type SearchResult } from '@/lib/projectSearch'
 import { buildProjectChatHref } from '@/lib/project-chat-links'
 import { clientHiddenReason, isClientVisibleActivity, isClientVisibleDocument, isClientVisiblePhase } from '@/lib/client-visibility'
 import { clientVisibilitySummary, notVisibleFilter } from '@/lib/client-visibility-summary'
+import { activitySentDocuments, sentDocumentsLabel, sentGroupTitle } from '@/lib/sent-document'
 import { ClientVisibilityCount } from '@/components/project-table/ClientVisibilityCount'
 import { publishBlockers } from '@/lib/publish-rules'
 import { serverMessage, transitionFailureVariant } from '@/lib/api-error'
@@ -593,19 +593,27 @@ function ProjectDetailsContent() {
     } finally { setDuplicatingId(null) }
   }
 
+  // Două salvări una după alta pornesc două reîncărcări; un răspuns mai vechi,
+  // sosit ultimul, ar scoate din tabel documentul abia adăugat.
+  const docsRefreshRef = useRef({ started: 0, shown: 0 })
   const refreshDocs = async () => {
     if (!projectId) return
+    const refresh = docsRefreshRef.current
+    const turn = ++refresh.started
     try {
       const res = await apiFetch(`/api/projects/${projectId}/document-requests`)
-      if (res.ok) {
-        setAllDocRequests((await res.json()).requests || [])
+      const requests = res.ok ? (await res.json()).requests || [] : null
+      if (requests) {
+        if (turn < refresh.shown) return
+        refresh.shown = turn
+        setAllDocRequests(requests)
         setDocumentsError(null)
-      } else {
+      } else if (turn === refresh.started) {
         setDocumentsError('Reîncearcă încărcarea documentelor.')
       }
     } catch (e) {
       console.error(e)
-      setDocumentsError('Reîncearcă încărcarea documentelor.')
+      if (turn === refresh.started) setDocumentsError('Reîncearcă încărcarea documentelor.')
     }
   }
 
@@ -1035,9 +1043,23 @@ function ProjectDetailsContent() {
     revealTarget(`activity-${activityId}`, 120, 'start')
   }
 
-  /** Id-ul e al unui document trimis clientului (grupul lui, nu „Cereri generale”). */
+  /** Id-ul e al unui document trimis direct din proiect (grupul lui, nu „Cereri
+   *  generale”). Cel pus într-o activitate stă sub activitatea lui. */
   const isSentDocument = (id: string | null | undefined) =>
-    !!id && allDocRequests.some((r: any) => r.id === id && r.is_outgoing)
+    !!id && allDocRequests.some((r: any) => r.id === id && r.is_outgoing && !(r.activity?.id ?? r.activity_id))
+
+  // Un document de trimis adăugat din „Cereri generale” stă în celălalt grup:
+  // îl deschidem și ducem la rând. Tabelul filtrat pe „Cereri generale” trece
+  // pe grupul nou; cel care arată tot proiectul rămâne nefiltrat.
+  const showCreatedSentDocument = (requestId: string) => {
+    if (focusedPhaseId === GENERAL_ID) {
+      setActivePhaseId(SENT_ID)
+      focusPhase(SENT_ID)
+    } else {
+      openGroups(SENT_ID)
+    }
+    revealTarget(`request-${requestId}`)
+  }
 
   const handleSelectSent = () => {
     selectView('phases')
@@ -1257,9 +1279,10 @@ function ProjectDetailsContent() {
       setExpandedPhases(new Set([phaseId]))
       setExpandedActivityIds(prev => new Set(prev).add(activityId))
     } else {
-      // Cerere generală → secțiunea distinctă
-      setActivePhaseId(GENERAL_ID)
-      setExpandedPhases(new Set([GENERAL_ID]))
+      // Cerere generală sau document trimis din proiect → grupul lui
+      const groupId = isSentDocument(requestId) ? SENT_ID : GENERAL_ID
+      setActivePhaseId(groupId)
+      setExpandedPhases(new Set([groupId]))
     }
     if (requestId) {
       setAutoOpenRequestId(requestId)
@@ -1394,9 +1417,8 @@ function ProjectDetailsContent() {
 
   // Un grup selectat rămâne vizibil și gol, ca să poată explica lipsa conținutului.
   const showGeneralGroup = focusId === GENERAL_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && !r.is_outgoing && !(r.activity?.id ?? r.activity_id))
-  const showSentGroup = focusId === SENT_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && r.is_outgoing)
-  const sentTitle = isClient ? 'Documente de la consultant' : 'Documente trimise clientului'
-  const [sendOpen, setSendOpen] = useState(false)
+  const showSentGroup = focusId === SENT_ID || canChange || allDocRequests.some((r: any) => !r.deleted_at && r.is_outgoing && !(r.activity?.id ?? r.activity_id))
+  const sentTitle = sentGroupTitle(isClient ? 'client' : 'team')
 
   // ─── Selecția și acțiunile în bloc (#152) ──────────────────────────────────
   // Selecția ține de proiect și de vedere (inclusiv faza aleasă din panou):
@@ -1616,7 +1638,8 @@ function ProjectDetailsContent() {
       !hidden.requests.has(request.id) && !visibilityFilter?.requests.has(request.id))
     .map(request => `request:${request.id}`), [allDocRequests, hidden, visibilityFilter])
   const sentRequestKeys = useMemo(() => (allDocRequests as any[])
-    .filter(request => !request.deleted_at && request.is_outgoing && !visibilityFilter?.requests.has(request.id))
+    .filter(request => !request.deleted_at && request.is_outgoing && !(request.activity?.id ?? request.activity_id) &&
+      !visibilityFilter?.requests.has(request.id))
     .map(request => `request:${request.id}`), [allDocRequests, visibilityFilter])
 
   /** Ce arde în fiecare fază, pentru panoul de faze. Clientul vede doar ce ține
@@ -1676,7 +1699,8 @@ function ProjectDetailsContent() {
     setLandingView('table')
     setActivePhaseId(phaseId)
     setExpandedPhases(prev => new Set(prev).add(phaseId))
-    focusPhase(phaseId)
+    // Ca linkul din notificare: documentul trimis din proiect stă în grupul lui.
+    focusPhase(phaseId === GENERAL_ID && result.sent ? SENT_ID : phaseId)
     if (result.activityId) {
       setExpandedActivityIds(prev => new Set(prev).add(result.activityId!))
     }
@@ -2331,7 +2355,9 @@ function ProjectDetailsContent() {
                       {activities.length === 0 && !canChange && (
                         <p className="px-3 py-3 text-sm text-ink-soft">{isClient ? 'Nicio activitate publicată în această fază încă.' : 'Nicio activitate în această fază.'}</p>
                       )}
-                      {shownActivities.map(activity => (
+                      {shownActivities.map(activity => {
+                        const sentCount = activitySentDocuments(activity.id, allDocRequests)
+                        return (
                         <ActivityRow
                           key={activity.id}
                           activity={activity}
@@ -2341,6 +2367,7 @@ function ProjectDetailsContent() {
                           status={statusOf(activity)}
                           completed={isActivityFinal(activity)}
                           progress={activityProgress(activity.id, allDocRequests)}
+                          sent={{ count: sentCount.total, label: sentDocumentsLabel(sentCount, isClient ? 'client' : 'team') }}
                           open={expandedActivityIds.has(activity.id)}
                           onToggle={() => handleToggleActivity(activity.id)}
                           canAssign={canChange || (projectClosed && profile?.role === 'admin')}
@@ -2428,7 +2455,8 @@ function ProjectDetailsContent() {
                             onRevealRequests={ids => reveal(...ids)}
                           />
                         </ActivityRow>
-                      ))}
+                        )
+                      })}
                       <HiddenFinalRow
                         className="border-b border-rule px-3 py-1"
                         hiddenCount={hiddenActivities.length}
@@ -2497,23 +2525,10 @@ function ProjectDetailsContent() {
                       : undefined}
                     meta={isClient ? 'Fișiere trimise de consultant, de citit sau de completat.' : 'Fișiere de citit sau de completat; clientul nu trebuie să răspundă.'}
                     badges={canEdit ? <ClientVisibilityCount count={visibilitySummary.sent} /> : undefined}
-                    actions={canChange ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => { openGroups(SENT_ID); setSendOpen(true) }}
-                        data-tooltip="Trimite clientului fișiere de citit sau de completat — nu așteaptă un răspuns"
-                      >
-                        <Upload className="h-4 w-4" aria-hidden="true" />
-                        Trimite documente
-                      </Button>
-                    ) : undefined}
                   >
                     <DocumentRequests
                       key="__trimise__"
                       section="sent"
-                      sendOpen={sendOpen}
-                      onSendOpenChange={setSendOpen}
                       projectId={projectId}
                       activityId={null}
                       activityName={sentTitle}
@@ -2525,6 +2540,7 @@ function ProjectDetailsContent() {
                       projectTitle={project?.title}
                       readOnly={projectClosed}
                       filteredRequestIds={visibilityFilter?.requests}
+                      autoOpenRequestId={autoOpenRequestId}
                     />
                   </TableGroup>
                 )}
@@ -2588,6 +2604,7 @@ function ProjectDetailsContent() {
                         hiddenRequestIds={hidden.requests}
                         filteredRequestIds={visibilityFilter?.requests}
                         onRevealRequests={ids => reveal(...ids)}
+                        onSentCreated={showCreatedSentDocument}
                       />
                     </div>
                   </TableGroup>

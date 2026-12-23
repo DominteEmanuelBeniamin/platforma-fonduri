@@ -29,6 +29,7 @@ export default function ActivityRow({
   status,
   completed,
   progress,
+  sent,
   open,
   onToggle,
   canAssign,
@@ -58,6 +59,8 @@ export default function ActivityRow({
   completed: boolean
   /** Cererile activității, fără documentele trimise clientului. */
   progress: Progress
+  /** Documentele trimise clientului din activitate, numărate separat (#148). */
+  sent?: { count: number; label: string }
   open: boolean
   onToggle: () => void
   /** Cine poate publica poate și atribui — regula #70 cere un responsabil. */
@@ -152,7 +155,7 @@ export default function ActivityRow({
             <StatusCell tone={status.tone} label={status.label} />
           </div>
           <div className={CELL}>
-            <ProgressCell done={progress.done} total={progress.total} sentence={progressLabel(progress, 'cerere', 'cereri')} />
+            <ProgressCell done={progress.done} total={progress.total} sentence={progressLabel(progress, 'cerere', 'cereri')} sent={sent} />
           </div>
           <div className={CELL}>
             <DeadlineCell value={activity.deadline_at} done={completed} onSave={onSetDeadline} itemName={activity.name} />

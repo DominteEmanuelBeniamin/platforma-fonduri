@@ -452,7 +452,7 @@ export default function ProjectChatDrawer({
         (entry) => entry.type === part.reference.type && entry.id === part.reference.id,
       );
       if (!result) return unavailableReference(index);
-      const typeLabel = result.type === 'phase' ? 'Fază' : result.type === 'activity' ? 'Activitate' : 'Cerere';
+      const typeLabel = result.type === 'phase' ? 'Fază' : result.type === 'activity' ? 'Activitate' : result.sent ? 'Document' : 'Cerere';
       return (
         <button
           key={index}
@@ -1169,7 +1169,7 @@ export default function ProjectChatDrawer({
       <UnifiedSearchDialog
         open={searchOpen}
         onOpenChange={setSearchOpen}
-        index={searchFilter === 'document_request' ? searchIndex.filter((result) => result.type === 'document_request') : searchIndex}
+        index={searchFilter === 'document_request' ? searchIndex.filter((result) => result.type === 'document_request' && !result.sent) : searchIndex}
         onSelect={handleSearchSelect}
         title={searchFilter === 'document_request' ? 'Alege cererea potrivită' : 'Inserează link intern'}
         description="Caută în elementele proiectului"

@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { Resend } from 'resend'
 import { guardToResponse, requireProjectAccess } from '@/app/api/_utils/auth'
 import { computeDiff, logAction } from '@/app/api/_utils/audit'
 import { createSupabaseServiceClient } from '@/app/api/_utils/supabase'
+import { ATTACHMENT_BUCKET } from '@/app/api/_utils/attachment-storage'
 import { inactiveReferenceConflict } from '@/app/api/_utils/inactive-reference'
 import { userLifecycleConflict } from '@/app/api/_utils/user-lifecycle'
 import { escapeHtml, resendFromAddress, sanitizeHeaderText } from '@/app/api/_utils/email'
@@ -149,6 +151,36 @@ export async function PATCH(
       return NextResponse.json({ error: 'Document request is already published' }, { status: 400 })
     }
 
+    // Un document trimis clientului fără fișier nu mai are ce să arate. Se
+    // verifică doar când cererea atinge fișierele: redenumirea sau publicarea
+    // unui rând vechi, rămas fără fișier, nu e oprită. Aceeași regulă ca la
+    // creare și ca în șablon.
+    if (req.is_outgoing && (attachments !== undefined || attachment_path !== undefined)) {
+      const remainingPath = attachments !== undefined ? attachments[0]?.storage_path : attachment_path
+      if (!remainingPath?.trim()) {
+        const message = 'Trebuie atașat un fișier pentru documentul trimis clientului.'
+        return NextResponse.json({ error: message, message }, { status: 400 })
+      }
+    }
+
+    // Lista de fișiere se rescrie întreagă, deci numai peste cea văzută de cine
+    // salvează (`seen_files`): altfel ar dispărea ce a adăugat între timp un coleg.
+    const seenFiles = (body as { seen_files?: unknown }).seen_files
+    if (req.is_outgoing && attachments !== undefined && Array.isArray(seenFiles)) {
+      const rows = [...(req.document_requirement_attachments ?? [])].sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+      const current = rows.length > 0 ? rows : req.attachment_path ? [{
+        id: `legacy-${requestId}`,
+        storage_path: req.attachment_path,
+        original_name: req.attachment_original_name,
+        missing_at: req.attachment_missing_at,
+        missing_checked_at: req.attachment_missing_checked_at,
+      }] : []
+      if (JSON.stringify(current.map(file => file.storage_path).sort()) !== JSON.stringify(seenFiles.map(String).sort())) {
+        const message = 'Fișierele documentului s-au schimbat între timp.'
+        return NextResponse.json({ error: message, message, attachments: current }, { status: 409 })
+      }
+    }
+
     const { data: projectRow, error: projectError } = await admin
       .from('projects')
       .select('title, general_consultant_id')
@@ -274,6 +306,37 @@ export async function PATCH(
       }
     }
 
+    // Lista de fișiere se rescrie întreagă la salvare. La un document trimis,
+    // un fișier despre care știm că lipsește din storage rămâne marcat și după
+    // rescriere; altfel clientul l-ar vedea din nou ca bun de descărcat. Cele
+    // făcute cu „Trimite documente” își țin fișierul doar pe rândul cererii.
+    const knownFiles = req.document_requirement_attachments ?? []
+    const missingFiles = new Map<string, { missing_at: string | null; missing_checked_at: string | null }>()
+    if (req.is_outgoing && attachments !== undefined) {
+      const kept = new Set(attachments.map((attachment: any) => attachment.storage_path.trim()))
+      for (const known of [
+        { storage_path: req.attachment_path, missing_at: req.attachment_missing_at, missing_checked_at: req.attachment_missing_checked_at },
+        ...knownFiles,
+      ]) {
+        if (!known.missing_at || !known.storage_path || !kept.has(known.storage_path)) continue
+        // Marcajul se poate pune și din cauza unei întreruperi de rețea: dacă
+        // fișierul e de fapt acolo, salvarea îl face din nou disponibil.
+        const { data: stored } = await admin.storage.from(ATTACHMENT_BUCKET).info(known.storage_path)
+        if (!stored) missingFiles.set(known.storage_path, { missing_at: known.missing_at, missing_checked_at: known.missing_checked_at })
+      }
+    }
+    const missingFile = (attachment: { storage_path: string } | undefined) => missingFiles.get(attachment?.storage_path.trim() ?? '')
+
+    // Un fișier rămas în listă își păstrează id-ul și legătura cu șablonul:
+    // clientul cu pagina deschisă descarcă după id. Legătura se ia din bază, nu
+    // din cerere: una dispărută între timp ar opri scrierea după ștergere.
+    const unclaimed = [...knownFiles]
+    const keptFile = (storagePath: string) => {
+      const index = unclaimed.findIndex(known => known.storage_path === storagePath)
+      const known = index < 0 ? null : unclaimed.splice(index, 1)[0]
+      return { id: known?.id ?? randomUUID(), source_template_attachment_id: known?.source_template_attachment_id ?? null }
+    }
+
     // Construiește obiectul de update (doar câmpurile trimise)
     const updatePayload: Record<string, any> = {}
     if (name !== undefined) updatePayload.name = name
@@ -296,8 +359,8 @@ export async function PATCH(
       const firstAttachment = attachments[0]
       updatePayload.attachment_path = firstAttachment?.storage_path || null
       updatePayload.attachment_original_name = firstAttachment?.original_name || null
-      updatePayload.attachment_missing_at = null
-      updatePayload.attachment_missing_checked_at = null
+      updatePayload.attachment_missing_at = missingFile(firstAttachment)?.missing_at ?? null
+      updatePayload.attachment_missing_checked_at = missingFile(firstAttachment)?.missing_checked_at ?? null
     }
 
     if (isPublishing) updatePayload.visibility = 'published'
@@ -378,15 +441,15 @@ export async function PATCH(
         const { error: insertAttachmentsError } = await admin
           .from('document_requirement_attachments')
           .insert(attachments.map((attachment: any, index: number) => ({
+            ...keptFile(attachment.storage_path.trim()),
             document_requirement_id: requestId,
             storage_path: attachment.storage_path.trim(),
             original_name: typeof attachment.original_name === 'string' ? attachment.original_name : null,
             mime_type: typeof attachment.mime_type === 'string' ? attachment.mime_type : null,
             file_size: typeof attachment.file_size === 'number' ? attachment.file_size : null,
             order_index: index,
-            source_template_attachment_id: typeof attachment.source_template_attachment_id === 'string'
-              ? attachment.source_template_attachment_id
-              : null,
+            missing_at: missingFile(attachment)?.missing_at ?? null,
+            missing_checked_at: missingFile(attachment)?.missing_checked_at ?? null,
             created_by: access.profile.id,
           })))
         if (insertAttachmentsError) throw insertAttachmentsError

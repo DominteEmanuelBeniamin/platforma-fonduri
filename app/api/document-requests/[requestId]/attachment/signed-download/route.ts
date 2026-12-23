@@ -133,7 +133,12 @@ export async function POST(
     const projectTitle = projectRow?.title ?? reqRow.project_id
     const requestName = reqRow.name || requestId
 
-    const attachment = ((reqRow as { document_requirement_attachments?: AttachmentRow[] }).document_requirement_attachments ?? [])
+    const attachments = (reqRow as { document_requirement_attachments?: AttachmentRow[] }).document_requirement_attachments ?? []
+    // Un fișier scos între timp din documentul trimis: altfel ar pleca primul din listă.
+    if (reqRow.is_outgoing && attachmentId && attachments.length > 0 && !attachments.some(item => item.id === attachmentId)) {
+      return NextResponse.json({ error: 'Fișierul nu mai face parte din document. Reîncarcă pagina.' }, { status: 404 })
+    }
+    const attachment = attachments
       .filter(item => !attachmentId || item.id === attachmentId)
       .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))[0]
     const attachmentPath = attachment?.storage_path || reqRow.attachment_path

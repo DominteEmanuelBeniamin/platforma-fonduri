@@ -36,6 +36,7 @@ const TYPE_ICON: Record<SearchResultType, typeof Layers> = {
 
 /** Semnul unui rezultat finalizat: fază sau activitate gata, cerere aprobată sau închisă. */
 function finalMark(result: SearchResult): { tone: SignalTone; label: string } | null {
+  if (result.sent) return null
   if (result.type === 'document_request') {
     if (result.status !== 'approved' && result.status !== 'closed') return null
     const info = requestStatusInfo(result.status)
@@ -138,7 +139,7 @@ export default function UnifiedSearchDialog({
                       ? null
                       : r.type === 'activity'
                       ? r.phaseName
-                      : [r.phaseName, r.activityName].filter(Boolean).join(' / ') || 'Cerere generală'
+                      : [r.phaseName, r.activityName].filter(Boolean).join(' / ') || r.groupName || 'Cerere generală'
                   const descriptionRanges = rangesOf(matches, 'description')
                   const snippet = r.description && descriptionRanges.length > 0 ? snippetAround(r.description, descriptionRanges) : null
                   return (
@@ -170,7 +171,7 @@ export default function UnifiedSearchDialog({
                           <Signal tone={finalMark(r)!.tone} className="flex-shrink-0">{finalMark(r)!.label}</Signal>
                         )}
                         <span className="text-[10px] font-semibold text-[var(--p-ink-faint)] uppercase tracking-wide flex-shrink-0">
-                          {TYPE_LABEL[r.type]}
+                          {r.sent ? 'Document trimis' : TYPE_LABEL[r.type]}
                         </span>
                       </button>
                     </li>

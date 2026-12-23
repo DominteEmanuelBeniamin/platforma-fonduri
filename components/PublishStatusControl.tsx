@@ -155,7 +155,7 @@ export default function PublishStatusControl({
         onClick={e => { e.stopPropagation(); onPublish() }}
         title="Apasă ca să publici — devine vizibil clientului"
         data-client-visibility="draft"
-        className={`inline-flex min-h-7 items-center gap-1.5 flex-shrink-0 rounded-[var(--radius-plate)] bg-transparent px-1 transition-colors duration-[120ms] hover:bg-[var(--sg-accent-soft)] ${textClass}`}
+        className={`inline-flex min-h-7 pointer-coarse:min-h-11 items-center gap-1.5 flex-shrink-0 rounded-[var(--radius-plate)] bg-transparent px-1 transition-colors duration-[120ms] hover:bg-[var(--sg-accent-soft)] ${textClass}`}
       >
         {toggleVisual}
         <DraftSignal textClass={textClass} />

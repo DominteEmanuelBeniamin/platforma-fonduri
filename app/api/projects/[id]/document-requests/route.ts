@@ -128,6 +128,9 @@ export async function GET(
     const unnotifiedReviewRequestIds = new Set(reviewSelection.candidates.map(candidate => candidate.requestId))
     const requests = rows.map((row: any) => ({
       ...row,
+      // Baza nu garantează ordinea: un fișier marcat „lipsă” ajungea la coadă, iar
+      // următoarea salvare îl rescria acolo.
+      attachments: [...(row.attachments ?? [])].sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0)),
       // Clientul vede că cererea e închisă, nu și cine a închis-o (#109).
       ...(access.profile.role === 'client' ? { closed_by: null, closer: null } : {}),
       latest_rejection: latestRejections.get(row.id) ?? null,
@@ -161,7 +164,10 @@ export async function POST(
     const body = await request.json().catch(() => null)
     const name = typeof body?.name === 'string' ? body.name.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : null
-    const deadline_at = typeof body?.deadline_at === 'string' && body.deadline_at ? body.deadline_at : null
+    const is_outgoing = body?.is_outgoing === true
+    // Un document trimis clientului nu așteaptă răspuns: n-are termen și nu e o
+    // cerință, orice ar primi serverul. Aceeași regulă ca în șablon.
+    const deadline_at = !is_outgoing && typeof body?.deadline_at === 'string' && body.deadline_at ? body.deadline_at : null
     const attachment_path = typeof body?.attachment_path === 'string' && body.attachment_path ? body.attachment_path : null
     const attachment_original_name =
       typeof body?.attachment_original_name === 'string' && body.attachment_original_name
@@ -171,8 +177,9 @@ export async function POST(
       ? body.attachments.filter((item: any) => item && typeof item.storage_path === 'string' && item.storage_path.trim())
       : null
     const activity_id = typeof body?.activity_id === 'string' && body.activity_id ? body.activity_id : null
-    const is_outgoing = body?.is_outgoing === true
-    const requirement_type = normalizeRequirementType(body?.requirement_type, body?.is_mandatory === true)
+    const requirement_type = is_outgoing
+      ? 'optional'
+      : normalizeRequirementType(body?.requirement_type, body?.is_mandatory === true)
 
     if (!name) {
       return NextResponse.json({ error: 'Name is required' }, { status: 400 })
@@ -293,7 +300,7 @@ export async function POST(
           : ` cu modelul "${data.attachment_original_name}"`
         : ''
       const description = is_outgoing
-        ? `${access.profile.email || 'User'} a trimis documentul "${data.name}" către client în proiectul "${projectTitle}"${attachmentText}`
+        ? `${access.profile.email || 'User'} a adăugat documentul "${data.name}" pentru client în proiectul "${projectTitle}"${attachmentText}`
         : `${access.profile.email || 'User'} a adăugat cererea de document "${data.name}" în proiectul "${projectTitle}"${attachmentText}`
 
       await logAction({

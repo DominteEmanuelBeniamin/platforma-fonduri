@@ -9,8 +9,9 @@ import { isClientVisibleActivity, isClientVisibleDocument, isClientVisiblePhase 
  * închise și nici cele șterse: nu mai așteaptă nimic de la nimeni, iar una
  * rămasă în pregătire n-ar trebui să țină pe loc numărătoarea.
  *
- * Documentele trimise clientului (`is_outgoing`) au grupul lor, deci intră în
- * totalul proiectului și al grupului „trimise”, nu în al fazei.
+ * Documentele trimise clientului (`is_outgoing`) se numără unde apar în tabel:
+ * cele puse într-o activitate la faza ei, cele trimise direct din proiect la
+ * grupul „trimise”.
  */
 export type VisibilityCount = { visible: number; total: number }
 
@@ -70,12 +71,8 @@ export function clientVisibilitySummary(phases: PhaseLike[], requests: RequestLi
   for (const request of requests) {
     if (!countsForVisibility(request)) continue
     const visible = isClientVisibleDocument(request)
-    if (request.is_outgoing) {
-      add(sent, visible)
-      continue
-    }
     const phaseId = request.activity_id ? phaseOfActivity.get(request.activity_id) : undefined
-    const target = phaseId ? byPhase.get(phaseId) : request.activity_id ? undefined : general
+    const target = phaseId ? byPhase.get(phaseId) : request.activity_id ? undefined : request.is_outgoing ? sent : general
     if (target) add(target, visible)
   }
 
@@ -107,7 +104,7 @@ export function notVisibleFilter(phases: PhaseLike[], requests: RequestLike[]): 
     if (request.deleted_at) continue
     if (request.status === 'closed' || isClientVisibleDocument(request)) { hideRequests.add(request.id); continue }
     const activityId = (request.activity as { id?: string } | null | undefined)?.id ?? request.activity_id
-    if (activityId && !request.is_outgoing) activitiesWithHidden.add(activityId)
+    if (activityId) activitiesWithHidden.add(activityId)
   }
   const hideActivities = new Set<string>()
   const hidePhases = new Set<string>()
